@@ -3,7 +3,9 @@ import {
   Award,
   Bot,
   Building2,
+  Check,
   CheckCircle2,
+  Copy,
   ExternalLink,
   LogIn,
   LogOut,
@@ -16,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { computePlayerLevel, formatNum, RANK_TIERS } from '../data/gameConfig';
-import { formatFirebaseAuthError } from '../lib/firebase';
+import { FIREBASE_PROJECT_ID, formatFirebaseAuthError } from '../lib/firebase';
 import { PlayerState } from '../types/game';
 
 interface AuthSetupModalProps {
@@ -62,6 +64,8 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [suggestNewTab, setSuggestNewTab] = useState(false);
+  const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
+  const [copiedDomain, setCopiedDomain] = useState(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -69,6 +73,8 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
     if (isOpen) {
       setErrorMsg(null);
       setSuggestNewTab(false);
+      setUnauthorizedDomain(null);
+      setCopiedDomain(false);
       setInfoMsg(null);
     }
   }, [initialSection, isOpen]);
@@ -82,9 +88,20 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
   const { level, progressPct, nextLevelPoints, rank } = computePlayerLevel(player.points);
   const hasAutoMiner = player.autoMinerExpiresAt > Date.now();
 
+  const handleCopyDomain = async (domain: string) => {
+    try {
+      await navigator.clipboard.writeText(domain);
+      setCopiedDomain(true);
+      window.setTimeout(() => setCopiedDomain(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   const handleGoogle = async () => {
     setErrorMsg(null);
     setSuggestNewTab(false);
+    setUnauthorizedDomain(null);
     setInfoMsg(null);
     setBusy(true);
     try {
@@ -98,6 +115,7 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
       const formatted = formatFirebaseAuthError(err);
       setErrorMsg(formatted.message);
       setSuggestNewTab(formatted.suggestNewTab);
+      setUnauthorizedDomain(formatted.unauthorizedDomain ?? null);
     } finally {
       setBusy(false);
     }
@@ -107,6 +125,7 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
     e.preventDefault();
     setErrorMsg(null);
     setSuggestNewTab(false);
+    setUnauthorizedDomain(null);
     setInfoMsg(null);
     setBusy(true);
     try {
@@ -121,6 +140,7 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
       const formatted = formatFirebaseAuthError(err);
       setErrorMsg(formatted.message);
       setSuggestNewTab(formatted.suggestNewTab);
+      setUnauthorizedDomain(formatted.unauthorizedDomain ?? null);
     } finally {
       setBusy(false);
     }
@@ -284,8 +304,46 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
                 </button>
 
                 {errorMsg && (
-                  <div className="rounded-xl border border-rose-500/35 bg-rose-500/12 p-3 text-xs text-rose-200 leading-relaxed space-y-2">
+                  <div className="rounded-xl border border-rose-500/35 bg-rose-500/12 p-3 text-xs text-rose-200 leading-relaxed space-y-2.5">
                     <div>{errorMsg}</div>
+                    {unauthorizedDomain && (
+                      <div className="rounded-lg border border-white/10 bg-[#131314] p-2.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <code dir="ltr" className="text-[11px] font-mono-num text-amber-300 truncate">
+                            {unauthorizedDomain}
+                          </code>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyDomain(unauthorizedDomain)}
+                            className="inline-flex items-center gap-1 rounded-md border border-white/15 bg-white/10 px-2 py-1 text-[10px] font-bold text-white hover:bg-white/20 shrink-0 cursor-pointer"
+                          >
+                            {copiedDomain ? (
+                              <>
+                                <Check className="h-3 w-3 text-emerald-400" />
+                                <span>تم النسخ</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>نسخ النطاق</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                        <div className="text-[11px] text-gray-300">
+                          الخطوات: Authentication ← Settings ← Authorized domains ← Add domain
+                        </div>
+                        <a
+                          href={`https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-extrabold text-black hover:bg-amber-300"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" />
+                          <span>فتح إعدادات النطاقات في Firebase</span>
+                        </a>
+                      </div>
+                    )}
                     {suggestNewTab && typeof window !== 'undefined' && (
                       <a
                         href={window.location.href}

@@ -58,19 +58,19 @@ export const TopBar: React.FC<TopBarProps> = ({
 
   return (
     <header className="relative z-30 border-b border-white/10 bg-[#131314]/95">
-      <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-3 py-2 lg:px-6 lg:py-2.5">
+      <div className="mx-auto flex w-full max-w-[1440px] items-center justify-between gap-1.5 px-2.5 py-2 sm:gap-2 sm:px-3 lg:px-6 lg:py-2.5">
         {/* Brand */}
         <button
           onClick={() => onChangeTab('mine')}
-          className="flex min-h-[40px] items-center gap-2 text-right whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 rounded-lg px-1"
+          className="flex min-h-[38px] sm:min-h-[40px] items-center gap-1.5 sm:gap-2 text-right whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-purple-400 rounded-lg px-0.5 sm:px-1"
         >
           <span
-            className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/15 bg-[#1b1c1f]"
+            className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-lg border border-white/15 bg-[#1b1c1f] shrink-0"
             style={{ boxShadow: `0 0 16px ${zone.accentHex}33` }}
           >
-            <Gem className="h-4 w-4" style={{ color: zone.accentHex }} />
+            <Gem className="h-3.5 w-3.5 sm:h-4 sm:w-4" style={{ color: zone.accentHex }} />
           </span>
-          <span className="text-sm sm:text-lg font-extrabold tracking-tight text-white">
+          <span className="text-xs sm:text-lg font-extrabold tracking-tight text-white">
             Ender Mines
           </span>
         </button>
@@ -103,18 +103,11 @@ export const TopBar: React.FC<TopBarProps> = ({
         </nav>
 
         {/* Balances + Level/Rank + Settings & Account */}
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Compact Mobile Balances */}
-          <div className="flex sm:hidden items-center gap-2 rounded-lg border border-white/10 bg-[#1b1c1f] px-2 py-1 text-[11px] font-mono-num font-bold">
-            <span className="inline-flex items-center gap-1 text-amber-300">
-              <Coins className="h-3 w-3 text-amber-400 shrink-0" />
-              {formatNum(coins)}
-            </span>
-            <span className="text-white/20">·</span>
-            <span className="inline-flex items-center gap-1 text-purple-300">
-              <Trophy className="h-3 w-3 text-purple-400 shrink-0" />
-              {formatNum(points)}
-            </span>
+        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          {/* Compact Mobile Coins */}
+          <div className="hidden min-[350px]:flex sm:hidden items-center gap-1 rounded-lg border border-white/10 bg-[#1b1c1f] px-2 py-1.5 text-[11px] font-mono-num font-bold text-amber-300">
+            <Coins className="h-3 w-3 text-amber-400 shrink-0" />
+            <span>{formatNum(coins)}</span>
           </div>
 
           <div className="hidden sm:flex items-center gap-2.5 text-xs">
@@ -143,7 +136,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onToggleMute}
             aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
             title={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 border-b-2 bg-[#1b1c1f] text-gray-300 hover:text-white hover:border-white/20 active:translate-y-[1px] active:border-b transition-all cursor-pointer shrink-0"
+            className="hidden sm:flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 border-b-2 bg-[#1b1c1f] text-gray-300 hover:text-white hover:border-white/20 active:translate-y-[1px] active:border-b transition-all cursor-pointer shrink-0"
           >
             {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4" />}
           </button>
@@ -152,17 +145,18 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenSettings}
             aria-label="الإعدادات"
             title="الإعدادات"
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 border-b-2 bg-[#1b1c1f] text-gray-300 hover:text-white hover:border-white/20 active:translate-y-[1px] active:border-b transition-all cursor-pointer shrink-0"
+            className="flex h-9 sm:h-10 sm:w-10 items-center justify-center gap-1 rounded-xl border border-white/15 border-b-2 bg-[#1b1c1f] px-2 sm:px-0 text-gray-200 hover:text-white hover:border-white/30 active:translate-y-[1px] active:border-b transition-all cursor-pointer shrink-0"
           >
-            <Settings className="h-4 w-4" />
+            <Settings className="h-4 w-4 shrink-0 text-purple-300 sm:text-current" />
+            <span className="sm:hidden text-[11px] font-bold">الإعدادات</span>
           </button>
 
           <button
             onClick={onOpenAccount}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 border-b-2 bg-[#1b1c1f] px-2.5 sm:px-3 py-1.5 text-xs font-bold text-white hover:border-white/30 active:translate-y-[1px] active:border-b transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex h-9 sm:h-10 items-center gap-1.5 rounded-xl border border-white/15 border-b-2 bg-[#1b1c1f] px-2 sm:px-3 py-1 text-xs font-bold text-white hover:border-white/30 active:translate-y-[1px] active:border-b transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <User className="h-3.5 w-3.5" style={{ color: rank.color }} />
-            <span className="max-w-[64px] sm:max-w-[85px] truncate">{username}</span>
+            <User className="h-3.5 w-3.5 shrink-0" style={{ color: rank.color }} />
+            <span className="max-w-[46px] sm:max-w-[85px] truncate">{username}</span>
             <span className="text-[10px] text-gray-400 font-normal hidden sm:inline">
               {isCloudUser ? 'حساب' : 'دخول'}
             </span>

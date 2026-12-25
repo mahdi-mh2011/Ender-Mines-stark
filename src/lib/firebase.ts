@@ -43,6 +43,7 @@ import {
 } from '../types/game';
 
 const app = initializeApp(firebaseConfig);
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 
@@ -197,7 +198,11 @@ export function saveLocalMarketListings(listings: MarketListing[]): void {
 // Authentication Actions (Google + Email/Password) & Arabic Error Formatting
 // ============================================================================
 
-export function formatFirebaseAuthError(err: unknown): { message: string; suggestNewTab: boolean } {
+export function formatFirebaseAuthError(err: unknown): {
+  message: string;
+  suggestNewTab: boolean;
+  unauthorizedDomain?: string;
+} {
   const raw = err instanceof Error ? err.message : String(err);
   const code = (err as { code?: string })?.code || '';
   const full = `${code} ${raw}`;
@@ -216,9 +221,11 @@ export function formatFirebaseAuthError(err: unknown): { message: string; sugges
   }
   if (full.includes('auth/unauthorized-domain')) {
     const host = typeof window !== 'undefined' ? window.location.hostname : '';
+    const inIframe = typeof window !== 'undefined' && window.self !== window.top;
     return {
-      message: `النطاق الحالي (${host}) غير مصرح به في Firebase Console (Authorized Domains). أضف النطاق في إعدادات Firebase Authentication أو استخدم تبويباً مستقلاً.`,
-      suggestNewTab: true,
+      message: `النطاق الحالي (${host}) غير مضاف بعد في قائمة النطاقات المصرح بها (Authorized Domains) داخل Firebase Authentication لتفعيل دخول Google.`,
+      suggestNewTab: inIframe,
+      unauthorizedDomain: host,
     };
   }
   if (full.includes('auth/operation-not-allowed')) {
