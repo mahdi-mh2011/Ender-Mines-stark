@@ -3,11 +3,11 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   Award,
   Ban,
-  Bot,
   Camera,
   ChevronDown,
   ChevronUp,
-  Coins,
+  CreditCard,
+  Hammer,
   Lock,
   LogOut,
   Pickaxe,
@@ -15,6 +15,7 @@ import {
   ShieldAlert,
   Sparkles,
   Star,
+  Store,
   Trophy,
   Wrench,
 } from 'lucide-react';
@@ -45,6 +46,7 @@ import {
   buyCloudMarketListing,
   cancelCloudMarketListing,
   claimCloudSellerPayouts,
+  completeGoogleRedirectSignIn,
   createCloudMarketListing,
   loadLocalMarketListings,
   loadLocalState,
@@ -182,6 +184,7 @@ function EnderMinesApp() {
   // Notification banner
   const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
   const hitCounterRef = useRef(1);
+  const strikeBtnPointersRef = useRef<Set<number>>(new Set());
   const syncTimerRef = useRef<number | null>(null);
   const isDirtyRef = useRef(false);
   const skipNextSyncRef = useRef(false);
@@ -240,10 +243,15 @@ function EnderMinesApp() {
     soundEngine.volume = player.soundVolume;
   }, [player.soundMuted, player.soundVolume]);
 
-  // Test Firestore connection on boot
+  // Test Firestore connection & resolve any pending Google redirect login on boot
   useEffect(() => {
     testFirestoreConnection();
-  }, []);
+    completeGoogleRedirectSignIn().then((user) => {
+      if (user) {
+        showToast('تم تسجيل الدخول بحساب Google بنجاح!');
+      }
+    });
+  }, [showToast]);
 
   // Global Site Maintenance Mode Subscription
   useEffect(() => {
@@ -261,7 +269,14 @@ function EnderMinesApp() {
       if (user) {
         try {
           const loaded = await loadOrCreateCloudPlayer(user, playerRef.current);
-          const claimedCoins = loaded.banned ? 0 : await claimCloudSellerPayouts(user.uid);
+          let claimedCoins = 0;
+          if (!loaded.banned) {
+            try {
+              claimedCoins = await claimCloudSellerPayouts(user.uid);
+            } catch {
+              claimedCoins = 0;
+            }
+          }
           const finalState =
             claimedCoins > 0
               ? {
@@ -526,21 +541,31 @@ function EnderMinesApp() {
     showToast,
   ]);
 
-  // Ensure hold-to-mine button releases cleanly on pointerup / blur / modal open
+  // Ensure hold-to-mine button tracks all fingers and releases cleanly only when last finger lifts
   useEffect(() => {
-    const release = () => setHoldMining(false);
-    window.addEventListener('pointerup', release);
-    window.addEventListener('pointercancel', release);
-    window.addEventListener('blur', release);
+    const releasePointer = (e: PointerEvent) => {
+      strikeBtnPointersRef.current.delete(e.pointerId);
+      if (strikeBtnPointersRef.current.size === 0) {
+        setHoldMining(false);
+      }
+    };
+    const releaseAll = () => {
+      strikeBtnPointersRef.current.clear();
+      setHoldMining(false);
+    };
+    window.addEventListener('pointerup', releasePointer);
+    window.addEventListener('pointercancel', releasePointer);
+    window.addEventListener('blur', releaseAll);
     return () => {
-      window.removeEventListener('pointerup', release);
-      window.removeEventListener('pointercancel', release);
-      window.removeEventListener('blur', release);
+      window.removeEventListener('pointerup', releasePointer);
+      window.removeEventListener('pointercancel', releasePointer);
+      window.removeEventListener('blur', releaseAll);
     };
   }, []);
 
   useEffect(() => {
     if (activeTab !== 'mine' || authModalOpen) {
+      strikeBtnPointersRef.current.clear();
       setHoldMining(false);
     }
   }, [activeTab, authModalOpen]);
@@ -879,7 +904,7 @@ function EnderMinesApp() {
   // Banned Account Gate
   if (player.banned && !isAdminUser) {
     return (
-      <div className="flex min-h-screen w-screen items-center justify-center bg-[#131314] p-6 text-center text-gray-100">
+      <div className="flex min-h-dvh w-full items-center justify-center bg-[#131314] p-6 text-center text-gray-100">
         <div className="w-full max-w-md rounded-2xl border border-rose-500/35 bg-[#1b1c1f] p-6 shadow-2xl">
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-500/30 bg-rose-500/15 text-rose-400">
             <Ban className="h-7 w-7" />
@@ -909,7 +934,7 @@ function EnderMinesApp() {
   // Global Maintenance Gate (Controlled from Admin Dashboard -> app_config/site)
   if (siteConfig.maintenanceMode && !isAdminUser) {
     return (
-      <div className="flex min-h-screen w-screen items-center justify-center bg-[#131314] p-6 text-center text-gray-100">
+      <div className="flex min-h-dvh w-full items-center justify-center bg-[#131314] p-6 text-center text-gray-100">
         <div className="w-full max-w-md rounded-2xl border border-amber-500/35 bg-[#1b1c1f] p-6 shadow-2xl">
           <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/15 text-amber-400">
             <Wrench className="h-7 w-7" />
@@ -941,8 +966,11 @@ function EnderMinesApp() {
           userEmail={cloudUser?.email ?? null}
           emailVerified={Boolean(cloudUser?.emailVerified)}
           onGoogleSignIn={async () => {
-            await signInWithGooglePopup();
-            setAuthModalOpen(false);
+            const user = await signInWithGooglePopup();
+            if (user) {
+              setAuthModalOpen(false);
+            }
+            return user;
           }}
           onEmailSignIn={async (email, pw) => {
             await signInWithEmail(email, pw);
@@ -971,7 +999,7 @@ function EnderMinesApp() {
   }
 
   return (
-    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#131314] text-gray-100">
+    <div className="relative flex h-dvh w-full flex-col overflow-hidden bg-[#131314] text-gray-100">
       {isAdminUser && siteConfig.maintenanceMode && (
         <div className="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200">
           <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
@@ -1002,7 +1030,7 @@ function EnderMinesApp() {
       />
 
       {/* Main 3D Viewport */}
-      <main className="relative flex-1 overflow-hidden">
+      <main className="relative flex-1 min-h-0 overflow-hidden">
         <MiningCanvas
           zoneId={player.currentZone}
           oreId={currentOreId}
@@ -1023,9 +1051,9 @@ function EnderMinesApp() {
 
         {/* Toast Notification */}
         {toast && (
-          <div className="pointer-events-none fixed top-20 left-1/2 z-50 -translate-x-1/2">
+          <div className="pointer-events-none fixed top-16 sm:top-20 left-1/2 z-50 -translate-x-1/2 max-w-[92vw]">
             <div
-              className={`rounded-xl border px-4 py-2 text-xs sm:text-sm font-bold shadow-xl whitespace-nowrap ${
+              className={`rounded-xl border px-4 py-2 text-xs sm:text-sm font-bold shadow-xl text-center ${
                 toast.tone === 'error'
                   ? 'border-rose-500/40 bg-[#1b1c1f] text-rose-300'
                   : 'border-emerald-500/40 bg-[#1b1c1f] text-emerald-300'
@@ -1039,8 +1067,8 @@ function EnderMinesApp() {
         {/* Active Mining HUD */}
         {activeTab === 'mine' && (
           <>
-            {/* Top-Center Compact Ore Health & Mobile Balances */}
-            <div className="pointer-events-none absolute top-2.5 sm:top-4 left-1/2 z-20 w-[min(420px,94vw)] -translate-x-1/2">
+            {/* Top-Center Compact Ore Health Bar */}
+            <div className="pointer-events-none absolute top-2 sm:top-4 left-1/2 z-20 w-[min(410px,92vw)] -translate-x-1/2">
               <div className="rounded-xl border border-white/10 bg-[#131314]/90 px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-lg">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <div className="flex items-center gap-2 font-bold text-white">
@@ -1054,7 +1082,7 @@ function EnderMinesApp() {
                     {formatNum(oreHp)} / {formatNum(currentOreDef.hp)} HP
                   </div>
                 </div>
-                <div className="mt-1.5 sm:mt-2 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-white/10">
                   <div
                     className="h-full transition-[width] duration-100"
                     style={{
@@ -1070,122 +1098,117 @@ function EnderMinesApp() {
                       م.{activeStats.levelInfo.level} {activeStats.levelInfo.rank.name}
                     </span>
                   </span>
-                  <span className="hidden sm:inline">
-                    {cameraOrbitMode ? 'وضع تدوير الكاميرا 3D' : 'اضغط أو استمر للتكسير'}
-                  </span>
-                  <span className="flex sm:hidden items-center gap-2 font-mono-num font-bold">
-                    <span className="inline-flex items-center gap-1 text-amber-300">
-                      <Coins className="h-3 w-3" />
-                      {formatNum(player.coins)}
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-purple-300">
-                      <Trophy className="h-3 w-3" />
-                      {formatNum(player.points)}
-                    </span>
+                  <span className="font-semibold text-gray-300">
+                    {cameraOrbitMode
+                      ? 'وضع تدوير 3D'
+                      : `فأس ${activeStats.pickaxe.multiplier}x`}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Collapsible Bottom Control Dock (Mobile Thumb-Zone & Desktop Controls) */}
-            <div
-              className={`absolute bottom-2 sm:bottom-4 left-1/2 z-20 w-[min(960px,96vw)] -translate-x-1/2 transition-transform duration-200 ${
-                dockCollapsed ? 'translate-y-[calc(100%-38px)]' : 'translate-y-0'
-              }`}
-            >
-              <div className="flex items-end justify-center gap-1.5">
-                <button
-                  onClick={() => setCameraOrbitMode((m) => !m)}
-                  className={`flex min-h-[34px] items-center gap-1.5 rounded-t-xl border border-b-0 px-3 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
-                    cameraOrbitMode
-                      ? 'border-purple-400/50 bg-purple-500/25 text-purple-200'
-                      : 'border-white/10 bg-[#1b1c1f]/95 text-gray-300 hover:text-white'
-                  }`}
-                >
-                  <Camera className="h-3.5 w-3.5" />
-                  <span>{cameraOrbitMode ? 'وضع الكاميرا: شغّال' : 'تدوير 3D'}</span>
-                </button>
+            {/* Side Tactical Action Rail (Camera Orbit, Reset Camera, Collapse Controls) */}
+            <div className="absolute right-2.5 sm:right-4 top-1/2 -translate-y-1/2 z-20 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => setCameraOrbitMode((m) => !m)}
+                aria-label="تبديل تدوير الكاميرا 3D"
+                title="تبديل تدوير الكاميرا 3D (C)"
+                className={`flex min-h-[44px] min-w-[44px] sm:px-3 flex-col sm:flex-row items-center justify-center gap-1 rounded-xl border border-b-[3px] px-2 py-1.5 text-[10px] sm:text-xs font-extrabold shadow-lg active:border-b active:translate-y-[2px] transition-all cursor-pointer ${
+                  cameraOrbitMode
+                    ? 'border-purple-400 border-b-purple-600 bg-purple-500/30 text-white'
+                    : 'border-white/15 border-b-black/80 bg-[#1b1c1f]/95 text-gray-200 hover:border-white/30 hover:text-white'
+                }`}
+              >
+                <Camera className="h-4 w-4 shrink-0" />
+                <span className="leading-none">{cameraOrbitMode ? '3D نشط' : 'تدوير'}</span>
+              </button>
 
-                <button
-                  onClick={() => setDockCollapsed((c) => !c)}
-                  className="flex min-h-[34px] items-center gap-1.5 rounded-t-xl border border-b-0 border-white/10 bg-[#1b1c1f]/95 px-4 py-1 text-[11px] font-bold text-gray-300 hover:text-white cursor-pointer"
-                >
-                  {dockCollapsed ? (
-                    <>
-                      <ChevronUp className="h-3.5 w-3.5" />
-                      <span>إظهار التحكم</span>
-                    </>
-                  ) : (
-                    <>
-                      <ChevronDown className="h-3.5 w-3.5" />
-                      <span>إخفاء</span>
-                    </>
-                  )}
-                </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setCameraOrbitMode(false);
+                  setResetCameraSeq((s) => s + 1);
+                }}
+                aria-label="إعادة ضبط الكاميرا"
+                title="إعادة ضبط الكاميرا (R)"
+                className="flex min-h-[44px] min-w-[44px] sm:px-3 flex-col sm:flex-row items-center justify-center gap-1 rounded-xl border border-white/15 border-b-[3px] border-b-black/80 bg-[#1b1c1f]/95 px-2 py-1.5 text-[10px] sm:text-xs font-extrabold text-gray-200 shadow-lg hover:border-white/30 hover:text-white active:border-b active:translate-y-[2px] transition-all cursor-pointer"
+              >
+                <RotateCcw className="h-4 w-4 shrink-0" />
+                <span className="leading-none">وسط</span>
+              </button>
 
-                <button
-                  onClick={() => {
-                    setCameraOrbitMode(false);
-                    setResetCameraSeq((s) => s + 1);
-                  }}
-                  title="إعادة ضبط الكاميرا (R)"
-                  aria-label="إعادة ضبط الكاميرا"
-                  className="flex min-h-[34px] items-center gap-1 rounded-t-xl border border-b-0 border-white/10 bg-[#1b1c1f]/95 px-3 py-1 text-[11px] font-bold text-gray-300 hover:text-white cursor-pointer"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">إعادة الكاميرا</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setDockCollapsed((c) => !c)}
+                aria-label={dockCollapsed ? 'إظهار لوحة التحكم' : 'إخفاء لوحة التحكم'}
+                title={dockCollapsed ? 'إظهار لوحة التحكم' : 'إخفاء لوحة التحكم'}
+                className="flex min-h-[44px] min-w-[44px] sm:px-3 flex-col sm:flex-row items-center justify-center gap-1 rounded-xl border border-white/15 border-b-[3px] border-b-black/80 bg-[#1b1c1f]/95 px-2 py-1.5 text-[10px] sm:text-xs font-extrabold text-gray-200 shadow-lg hover:border-white/30 hover:text-white active:border-b active:translate-y-[2px] transition-all cursor-pointer"
+              >
+                {dockCollapsed ? (
+                  <>
+                    <ChevronUp className="h-4 w-4 shrink-0" />
+                    <span className="leading-none">تحكم</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronDown className="h-4 w-4 shrink-0" />
+                    <span className="leading-none">إخفاء</span>
+                  </>
+                )}
+              </button>
+            </div>
 
-              <div className="rounded-2xl border border-white/10 bg-[#1b1c1f]/95 p-2.5 sm:p-4 shadow-2xl">
-                <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-3">
-                  {/* Single-Row Scrollable Zone Selector */}
-                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:pb-0">
-                    {ZONE_ORDER.map((zId, idx) => {
-                      const z = ZONES[zId];
-                      const unlocked = player.unlockedZones.includes(zId);
-                      const active = player.currentZone === zId;
-                      return (
-                        <button
-                          key={zId}
-                          onClick={() => handleSelectZone(zId)}
-                          className={`flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                            active
-                              ? 'border-white/30 bg-white/12 text-white'
-                              : unlocked
-                                ? 'border-white/10 bg-[#131314] text-gray-300 hover:text-white'
-                                : 'border-white/5 bg-[#131314]/80 text-gray-400 hover:border-white/20'
-                          }`}
-                          style={active ? { borderColor: z.accentHex } : undefined}
-                        >
-                          <span className="hidden lg:inline font-mono-num text-[10px] text-gray-500">
-                            [{idx + 1}]
-                          </span>
-                          {!unlocked && <Lock className="h-3.5 w-3.5 text-amber-400" />}
-                          <span>{z.name}</span>
-                          {!unlocked && (
-                            <span className="font-mono-num text-[11px] text-amber-300">
-                              ({formatNum(z.unlockCost)})
+            {/* Collapsible Bottom Tactile Mining Control Deck */}
+            {!dockCollapsed && (
+              <div className="absolute bottom-2.5 sm:bottom-4 left-1/2 z-20 w-[min(760px,95vw)] -translate-x-1/2">
+                <div className="rounded-2xl border border-white/12 bg-[#1b1c1f]/95 p-2.5 sm:p-3.5 shadow-2xl space-y-2.5">
+                  {/* Organized 3-Column Zone Grid + Optional Loadout Badge */}
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                    <div className="grid flex-1 grid-cols-3 gap-1.5 sm:gap-2">
+                      {ZONE_ORDER.map((zId, idx) => {
+                        const z = ZONES[zId];
+                        const unlocked = player.unlockedZones.includes(zId);
+                        const active = player.currentZone === zId;
+                        return (
+                          <button
+                            key={zId}
+                            onClick={() => handleSelectZone(zId)}
+                            className={`flex min-h-[42px] flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 rounded-xl border border-b-[3px] px-2 py-1.5 text-[11px] sm:text-xs font-extrabold transition-all active:border-b active:translate-y-[2px] cursor-pointer ${
+                              active
+                                ? 'border-white/35 bg-white/14 text-white shadow-md'
+                                : unlocked
+                                  ? 'border-white/10 border-b-black/80 bg-[#131314] text-gray-300 hover:text-white'
+                                  : 'border-white/5 border-b-black/80 bg-[#131314]/80 text-gray-400 hover:border-white/20'
+                            }`}
+                            style={
+                              active
+                                ? {
+                                    borderColor: z.accentHex,
+                                    boxShadow: `0 0 14px ${z.accentHex}2a`,
+                                  }
+                                : undefined
+                            }
+                          >
+                            <span className="flex items-center gap-1 truncate max-w-full">
+                              <span className="hidden lg:inline font-mono-num text-[10px] text-gray-400">
+                                [{idx + 1}]
+                              </span>
+                              {!unlocked && <Lock className="h-3 w-3 text-amber-400 shrink-0" />}
+                              <span className="truncate">{z.name}</span>
                             </span>
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                            {!unlocked && (
+                              <span className="font-mono-num text-[10px] text-amber-300">
+                                {formatNum(z.unlockCost)}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
 
-                  {/* Primary Thumb Strike CTA + Auto-Miner + Loadout */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between md:justify-end gap-2">
-                    <div className="hidden sm:flex items-center gap-2 text-xs text-gray-300">
-                      <span className="flex items-center gap-1">
-                        <Pickaxe
-                          className="h-3.5 w-3.5"
-                          style={{ color: activeStats.pickaxe.headColor }}
-                        />
-                        <span className="font-mono-num font-bold text-white">
-                          {activeStats.pickaxe.multiplier}x
-                        </span>
-                      </span>
-                      <span className="text-white/20">·</span>
+                    {/* Desktop Companion/Loadout Summary */}
+                    <div className="hidden md:flex items-center gap-2 text-xs text-gray-300 shrink-0 pr-1">
                       {activeStats.skinDef ? (
                         <span className="flex items-center gap-1 text-purple-300 font-bold">
                           <Sparkles className="h-3.5 w-3.5" />
@@ -1205,71 +1228,91 @@ function EnderMinesApp() {
                         </span>
                       )}
                     </div>
+                  </div>
 
-                    <div className="flex items-center gap-2">
-                      <button
-                        onClick={handleToggleAutoMiner}
-                        className={`flex min-h-[48px] sm:min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                          activeStats.hasAutoMinerSub && player.autoMinerActive
-                            ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
-                            : 'border-white/15 bg-[#131314] text-gray-200 hover:border-white/30'
-                        }`}
-                      >
-                        <Bot className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-                        <span>
-                          {activeStats.hasAutoMinerSub
-                            ? player.autoMinerActive
-                              ? 'تلقائي: شغّال'
-                              : 'تلقائي: متوقف'
-                            : 'تلقائي (٥٠٠ د.ع)'}
-                        </span>
-                      </button>
+                  {/* Full-Width Hero Tactile Strike Button (Multi-touch stays single-finger speed) */}
+                  <button
+                    type="button"
+                    onPointerDown={(e) => {
+                      e.preventDefault();
+                      if (cameraOrbitMode) setCameraOrbitMode(false);
+                      try {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                      } catch {
+                        // Ignore synthetic pointer events
+                      }
+                      strikeBtnPointersRef.current.add(e.pointerId);
+                      setHoldMining(true);
+                      if (strikeBtnPointersRef.current.size === 1) {
+                        setExternalStrikeSeq((s) => s + 1);
+                        handleSwingStrike(window.innerWidth / 2, window.innerHeight * 0.4);
+                      }
+                    }}
+                    onPointerUp={(e) => {
+                      try {
+                        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        }
+                      } catch {
+                        // Ignore
+                      }
+                      strikeBtnPointersRef.current.delete(e.pointerId);
+                      if (strikeBtnPointersRef.current.size === 0) {
+                        setHoldMining(false);
+                      }
+                    }}
+                    onPointerCancel={(e) => {
+                      strikeBtnPointersRef.current.delete(e.pointerId);
+                      if (strikeBtnPointersRef.current.size === 0) {
+                        setHoldMining(false);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.code === 'Space' || e.code === 'Enter') {
+                        e.preventDefault();
+                        setHoldMining(true);
+                      }
+                    }}
+                    onKeyUp={() => setHoldMining(false)}
+                    className={`flex min-h-[56px] sm:min-h-[48px] w-full items-center justify-center gap-2.5 rounded-xl border-b-4 px-5 py-2.5 text-sm sm:text-base font-black text-black touch-none select-none whitespace-nowrap cursor-pointer transition-all ${
+                      holdMining
+                        ? 'translate-y-[3px] border-b-0 brightness-110'
+                        : 'hover:brightness-105 active:translate-y-[3px] active:border-b-0'
+                    }`}
+                    style={{
+                      backgroundColor: currentZoneDef.accentHex,
+                      borderBottomColor: 'rgba(0,0,0,0.45)',
+                      boxShadow: holdMining
+                        ? `0 0 24px ${currentZoneDef.accentHex}88`
+                        : `0 6px 18px ${currentZoneDef.accentHex}44`,
+                    }}
+                  >
+                    <Pickaxe
+                      className={`h-5 w-5 shrink-0 transition-transform ${
+                        holdMining ? '-rotate-12 scale-110' : ''
+                      }`}
+                    />
+                    <span>{holdMining ? 'جاري التكسير...' : 'اضغط أو استمر للتكسير'}</span>
+                    <span className="rounded-md bg-black/20 px-2 py-0.5 font-mono-num text-xs font-black">
+                      {activeStats.pickaxe.multiplier}x
+                    </span>
+                  </button>
 
-                      <button
-                        type="button"
-                        onPointerDown={(e) => {
-                          e.preventDefault();
-                          if (cameraOrbitMode) setCameraOrbitMode(false);
-                          setHoldMining(true);
-                          setExternalStrikeSeq((s) => s + 1);
-                          handleSwingStrike(window.innerWidth / 2, window.innerHeight * 0.42);
-                        }}
-                        onPointerUp={() => setHoldMining(false)}
-                        onPointerCancel={() => setHoldMining(false)}
-                        onPointerLeave={() => setHoldMining(false)}
-                        onKeyDown={(e) => {
-                          if (e.code === 'Space' || e.code === 'Enter') {
-                            e.preventDefault();
-                            setHoldMining(true);
-                          }
-                        }}
-                        onKeyUp={() => setHoldMining(false)}
-                        className={`flex min-h-[48px] sm:min-h-[42px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl px-5 py-2 text-sm sm:text-xs font-extrabold text-black transition-transform touch-none select-none whitespace-nowrap shrink-0 cursor-pointer ${
-                          holdMining ? 'scale-[0.97]' : 'active:scale-[0.97]'
-                        }`}
-                        style={{ backgroundColor: currentZoneDef.accentHex }}
-                      >
-                        <Pickaxe className="h-4 w-4" />
-                        <span>{holdMining ? 'جاري التكسير...' : 'اضغط أو استمر للتكسير'}</span>
-                      </button>
-                    </div>
+                  {/* Clean Controls Guide Line */}
+                  <div className="hidden sm:flex items-center justify-between border-t border-white/5 pt-2 text-[11px] text-gray-400">
+                    <span>
+                      الكمبيوتر: كليك يسار أو <strong className="text-gray-200">Space / F</strong> للتكسير · كليك يمين للكاميرا
+                    </span>
+                    <span>
+                      اختصارات: <strong className="text-gray-200">1-3</strong> المناطق · <strong className="text-gray-200">C</strong> تدوير · <strong className="text-gray-200">R</strong> الكاميرا
+                    </span>
+                  </div>
+                  <div className="flex sm:hidden items-center justify-center text-[10px] text-gray-400">
+                    <span>المس في أي مكان للتكسير · زر (تدوير) لتدوير الكاميرا 3D</span>
                   </div>
                 </div>
-
-                {/* Controls Guide Line */}
-                <div className="mt-2 hidden sm:flex items-center justify-between border-t border-white/5 pt-2 text-[11px] text-gray-400">
-                  <span>
-                    الكمبيوتر: كليك يسار أو <strong className="text-gray-200">Space / F</strong> للتكسير المطوّل · كليك يمين لتدوير الكاميرا
-                  </span>
-                  <span>
-                    اختصارات: <strong className="text-gray-200">1-3</strong> المناطق · <strong className="text-gray-200">Q</strong> تلقائي · <strong className="text-gray-200">R</strong> الكاميرا
-                  </span>
-                </div>
-                <div className="mt-1.5 flex sm:hidden items-center justify-center text-[10px] text-gray-400">
-                  <span>المس في أي مكان أو استمر بالضغط للتكسير · إصبعان لتدوير الكاميرا والتقريب</span>
-                </div>
               </div>
-            </div>
+            )}
           </>
         )}
 
@@ -1342,6 +1385,48 @@ function EnderMinesApp() {
         )}
       </main>
 
+      {/* Mobile & Tablet Thumb-Zone Bottom Navigation Bar */}
+      <nav
+        aria-label="التنقل الرئيسي"
+        className="lg:hidden relative z-30 grid grid-cols-6 border-t border-white/10 bg-[#131314] pb-[env(safe-area-inset-bottom)]"
+      >
+        {(
+          [
+            { id: 'mine', label: 'التعدين', icon: Pickaxe },
+            { id: 'upgrades', label: 'التطوير', icon: Hammer },
+            { id: 'altar', label: 'المذبح', icon: Sparkles },
+            { id: 'market', label: 'السوق', icon: Store },
+            { id: 'cashshop', label: 'الباقات', icon: CreditCard },
+            { id: 'leaderboard', label: 'الترتيب', icon: Trophy },
+          ] as const
+        ).map((item) => {
+          const Icon = item.icon;
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={`relative flex min-h-[54px] flex-col items-center justify-center gap-1 px-1 py-1.5 text-[10px] font-bold transition-colors cursor-pointer ${
+                isActive ? 'bg-white/8 text-white' : 'text-gray-400 active:bg-white/5'
+              }`}
+            >
+              {isActive && (
+                <span
+                  className="absolute top-0 inset-x-2 h-[2.5px] rounded-b-full"
+                  style={{ backgroundColor: currentZoneDef.accentHex }}
+                />
+              )}
+              <Icon
+                className="h-4 w-4 shrink-0"
+                style={isActive ? { color: currentZoneDef.accentHex } : undefined}
+              />
+              <span className="truncate max-w-full">{item.label}</span>
+            </button>
+          );
+        })}
+      </nav>
+
       <AuthSetupModal
         isOpen={authModalOpen}
         initialSection={authModalSection}
@@ -1350,8 +1435,11 @@ function EnderMinesApp() {
         userEmail={cloudUser?.email ?? null}
         emailVerified={Boolean(cloudUser?.emailVerified)}
         onGoogleSignIn={async () => {
-          await signInWithGooglePopup();
-          showToast('تم تسجيل الدخول بحساب Google بنجاح!');
+          const user = await signInWithGooglePopup();
+          if (user) {
+            showToast('تم تسجيل الدخول بحساب Google بنجاح!');
+          }
+          return user;
         }}
         onEmailSignIn={async (email, pw) => {
           await signInWithEmail(email, pw);

@@ -66,11 +66,11 @@ function detectSoftwareWebGL(): boolean {
 function getDefaultCameraPose(width: number, height: number) {
   const aspect = width / Math.max(1, height);
   if (aspect < 0.85) {
-    // Portrait phone: wider FOV & slightly elevated target so cube sits clear of bottom thumb controls
+    // Portrait phone: wider FOV & slightly elevated target so cube + dragon sit clear of bottom thumb deck
     return {
-      fov: 54,
-      position: new THREE.Vector3(0.35, 3.65, 7.6),
-      target: new THREE.Vector3(-0.2, 1.4, 0),
+      fov: 56,
+      position: new THREE.Vector3(0.3, 3.65, 7.9),
+      target: new THREE.Vector3(-0.1, 1.35, 0),
     };
   }
   return {
@@ -330,7 +330,7 @@ export const MiningCanvas: React.FC<MiningCanvasProps> = ({
         };
         controls.touches = {
           ONE: null as unknown as THREE.TOUCH,
-          TWO: THREE.TOUCH.DOLLY_ROTATE,
+          TWO: null as unknown as THREE.TOUCH,
         };
       }
     };
@@ -475,28 +475,27 @@ export const MiningCanvas: React.FC<MiningCanvasProps> = ({
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
     renderer.domElement.addEventListener('contextmenu', onContextMenu);
 
-    // Track active touch count so 2-finger pinch/orbit never triggers unintended strikes
+    // Track active touch pointers so even 2-5 fingers remain clean 1-finger mining
     const activePointers = new Set<number>();
 
     const onPointerDown = (e: PointerEvent) => {
       if (stateRef.current.isModalOpen) return;
-      activePointers.add(e.pointerId);
-
-      // Multi-touch (2+ fingers) -> cancel hold mining so OrbitControls handles pinch/rotate cleanly
-      if (activePointers.size >= 2) {
-        if (sceneHandlesRef.current) sceneHandlesRef.current.holdActive = false;
-        return;
-      }
 
       // If user explicitly enabled 3D camera orbit mode (or held Shift or right-clicked), let OrbitControls rotate
       if (stateRef.current.cameraOrbitMode) return;
       if (e.pointerType === 'mouse' && (e.button !== 0 || e.shiftKey)) return;
 
-      // In Mining Mode: tapping or holding ANYWHERE on the 3D arena immediately swings & continues on hold!
+      activePointers.add(e.pointerId);
+
+      // Keep mining continuously while 1..5 fingers are touching, at single-finger strike speed
       if (sceneHandlesRef.current) {
         sceneHandlesRef.current.holdActive = true;
       }
-      triggerStrike();
+
+      // Only the first finger down fires an immediate strike; additional fingers do not stack speed
+      if (activePointers.size === 1) {
+        triggerStrike();
+      }
     };
 
     const onPointerUpOrCancel = (e: PointerEvent) => {
@@ -650,6 +649,7 @@ export const MiningCanvas: React.FC<MiningCanvasProps> = ({
         }
         if (h.lastExternalStrikeSeq !== s.externalStrikeSeq) {
           h.lastExternalStrikeSeq = s.externalStrikeSeq;
+          h.lastStrikeAt = performance.now();
           h.swingAnim = 1.0;
           h.hitRecoil = 1.0;
           spawnShards(7, 0.85, s.oreId);

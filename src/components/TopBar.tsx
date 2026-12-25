@@ -104,6 +104,19 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Balances + Level/Rank + Settings & Account */}
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Compact Mobile Balances */}
+          <div className="flex sm:hidden items-center gap-2 rounded-lg border border-white/10 bg-[#1b1c1f] px-2 py-1 text-[11px] font-mono-num font-bold">
+            <span className="inline-flex items-center gap-1 text-amber-300">
+              <Coins className="h-3 w-3 text-amber-400 shrink-0" />
+              {formatNum(coins)}
+            </span>
+            <span className="text-white/20">·</span>
+            <span className="inline-flex items-center gap-1 text-purple-300">
+              <Trophy className="h-3 w-3 text-purple-400 shrink-0" />
+              {formatNum(points)}
+            </span>
+          </div>
+
           <div className="hidden sm:flex items-center gap-2.5 text-xs">
             <div className="flex items-center gap-1 text-amber-300 font-bold">
               <Coins className="h-3.5 w-3.5 text-amber-400 shrink-0" />
@@ -130,7 +143,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onToggleMute}
             aria-label={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
             title={muted ? 'تشغيل الصوت' : 'كتم الصوت'}
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/10 bg-[#1b1c1f] text-gray-300 hover:text-white hover:border-white/20 transition-colors cursor-pointer shrink-0"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 border-b-2 bg-[#1b1c1f] text-gray-300 hover:text-white hover:border-white/20 active:translate-y-[1px] active:border-b transition-all cursor-pointer shrink-0"
           >
             {muted ? <VolumeX className="h-4 w-4 text-rose-400" /> : <Volume2 className="h-4 w-4" />}
           </button>
@@ -139,44 +152,23 @@ export const TopBar: React.FC<TopBarProps> = ({
             onClick={onOpenSettings}
             aria-label="الإعدادات"
             title="الإعدادات"
-            className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/10 bg-[#1b1c1f] text-gray-300 hover:text-white hover:border-white/20 transition-colors cursor-pointer shrink-0"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-white/10 border-b-2 bg-[#1b1c1f] text-gray-300 hover:text-white hover:border-white/20 active:translate-y-[1px] active:border-b transition-all cursor-pointer shrink-0"
           >
             <Settings className="h-4 w-4" />
           </button>
 
           <button
             onClick={onOpenAccount}
-            className="flex min-h-[40px] items-center gap-1.5 rounded-lg border border-white/15 bg-[#1b1c1f] px-2.5 sm:px-3 py-1.5 text-xs font-bold text-white hover:border-white/30 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="flex min-h-[40px] items-center gap-1.5 rounded-xl border border-white/15 border-b-2 bg-[#1b1c1f] px-2.5 sm:px-3 py-1.5 text-xs font-bold text-white hover:border-white/30 active:translate-y-[1px] active:border-b transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <User className="h-3.5 w-3.5" style={{ color: rank.color }} />
-            <span className="max-w-[72px] sm:max-w-[85px] truncate">{username}</span>
+            <span className="max-w-[64px] sm:max-w-[85px] truncate">{username}</span>
             <span className="text-[10px] text-gray-400 font-normal hidden sm:inline">
               {isCloudUser ? 'حساب' : 'دخول'}
             </span>
           </button>
         </div>
       </div>
-
-      {/* Tablet/Mobile Navigation Row */}
-      <nav className="flex lg:hidden items-center gap-1 overflow-x-auto border-t border-white/5 bg-[#17181b] px-2 py-1">
-        {NAV_ITEMS.map((item) => {
-          const Icon = item.icon;
-          const isActive = activeTab === item.id;
-          return (
-            <button
-              key={item.id}
-              onClick={() => onChangeTab(item.id)}
-              className={`flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                isActive ? 'bg-white/12 text-white' : 'text-gray-400'
-              }`}
-              style={isActive ? { borderBottom: `2px solid ${zone.accentHex}` } : undefined}
-            >
-              <Icon className="h-3.5 w-3.5 shrink-0" />
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
-      </nav>
     </header>
   );
 };

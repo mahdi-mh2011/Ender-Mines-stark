@@ -4,6 +4,7 @@ import {
   Bot,
   Building2,
   CheckCircle2,
+  ExternalLink,
   LogIn,
   LogOut,
   Settings,
@@ -15,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { computePlayerLevel, formatNum, RANK_TIERS } from '../data/gameConfig';
+import { formatFirebaseAuthError } from '../lib/firebase';
 import { PlayerState } from '../types/game';
 
 interface AuthSetupModalProps {
@@ -24,7 +26,7 @@ interface AuthSetupModalProps {
   isCloudUser: boolean;
   userEmail: string | null;
   emailVerified: boolean;
-  onGoogleSignIn: () => Promise<void>;
+  onGoogleSignIn: () => Promise<unknown>;
   onEmailSignIn: (email: string, password: string) => Promise<void>;
   onEmailSignUp: (email: string, password: string, username: string) => Promise<void>;
   onSignOut: () => Promise<void>;
@@ -59,10 +61,16 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
   const [nameInput, setNameInput] = useState(player.username);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [suggestNewTab, setSuggestNewTab] = useState(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   useEffect(() => {
     setSection(initialSection);
+    if (isOpen) {
+      setErrorMsg(null);
+      setSuggestNewTab(false);
+      setInfoMsg(null);
+    }
   }, [initialSection, isOpen]);
 
   useEffect(() => {
@@ -76,13 +84,20 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
 
   const handleGoogle = async () => {
     setErrorMsg(null);
+    setSuggestNewTab(false);
     setInfoMsg(null);
     setBusy(true);
     try {
-      await onGoogleSignIn();
-      onClose();
+      const user = await onGoogleSignIn();
+      if (user === null) {
+        setInfoMsg('جاري التحويل لإتمام تسجيل الدخول عبر Google...');
+      } else {
+        onClose();
+      }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'تعذر تسجيل الدخول عبر جوجل');
+      const formatted = formatFirebaseAuthError(err);
+      setErrorMsg(formatted.message);
+      setSuggestNewTab(formatted.suggestNewTab);
     } finally {
       setBusy(false);
     }
@@ -91,6 +106,7 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setSuggestNewTab(false);
     setInfoMsg(null);
     setBusy(true);
     try {
@@ -102,20 +118,9 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
         setInfoMsg('تم إنشاء حسابك وحفظه في Firebase بنجاح! تم إرسال رابط تأكيد لبريدك.');
       }
     } catch (err) {
-      const raw = err instanceof Error ? err.message : String(err);
-      if (raw.includes('auth/operation-not-allowed')) {
-        setErrorMsg(
-          'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل في Firebase Console بعد (فعّل Email/Password من Authentication -> Sign-in method)، أو استخدم زر الدخول بحساب Google مباشرة.'
-        );
-      } else if (raw.includes('auth/email-already-in-use')) {
-        setErrorMsg('هذا البريد الإلكتروني مسجل مسبقاً. اختر تسجيل الدخول.');
-      } else if (raw.includes('auth/invalid-credential') || raw.includes('auth/wrong-password')) {
-        setErrorMsg('البريد الإلكتروني أو كلمة المرور غير صحيحة.');
-      } else if (raw.includes('auth/weak-password')) {
-        setErrorMsg('كلمة المرور ضعيفة جداً (يجب أن تكون 6 أحرف على الأقل).');
-      } else {
-        setErrorMsg(raw);
-      }
+      const formatted = formatFirebaseAuthError(err);
+      setErrorMsg(formatted.message);
+      setSuggestNewTab(formatted.suggestNewTab);
     } finally {
       setBusy(false);
     }
@@ -255,10 +260,51 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
                   type="button"
                   onClick={handleGoogle}
                   disabled={busy}
-                  className="flex w-full items-center justify-center gap-2.5 rounded-xl bg-white py-2.5 text-xs sm:text-sm font-extrabold text-black hover:bg-gray-200 transition-colors cursor-pointer disabled:opacity-50"
+                  className="flex w-full min-h-[46px] items-center justify-center gap-2.5 rounded-xl bg-white border-b-4 border-gray-300 px-4 py-2.5 text-xs sm:text-sm font-extrabold text-black hover:bg-gray-100 active:border-b-0 active:translate-y-[2px] transition-all cursor-pointer disabled:opacity-50"
                 >
-                  <span>تسجيل الدخول السريع بحساب Google</span>
+                  <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="#4285F4"
+                      d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                    />
+                    <path
+                      fill="#34A853"
+                      d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                    />
+                    <path
+                      fill="#FBBC05"
+                      d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                    />
+                    <path
+                      fill="#EA4335"
+                      d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                    />
+                  </svg>
+                  <span>{busy ? 'جاري الاتصال بـ Google...' : 'تسجيل الدخول السريع بحساب Google'}</span>
                 </button>
+
+                {errorMsg && (
+                  <div className="rounded-xl border border-rose-500/35 bg-rose-500/12 p-3 text-xs text-rose-200 leading-relaxed space-y-2">
+                    <div>{errorMsg}</div>
+                    {suggestNewTab && typeof window !== 'undefined' && (
+                      <a
+                        href={window.location.href}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-[#131314] px-3 py-1.5 text-[11px] font-bold text-white hover:bg-white/10"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>فتح اللعبة في نافذة متصفح مستقلة</span>
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {infoMsg && (
+                  <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-xs text-emerald-300">
+                    {infoMsg}
+                  </div>
+                )}
 
                 <div className="flex items-center gap-3 text-[11px] text-gray-500">
                   <div className="h-px flex-1 bg-white/10" />
@@ -270,7 +316,7 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setMode('signup')}
-                    className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-bold cursor-pointer ${
+                    className={`flex-1 flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-bold cursor-pointer ${
                       mode === 'signup'
                         ? 'border-purple-400 bg-purple-500/15 text-white'
                         : 'border-white/10 bg-[#131314] text-gray-400'
@@ -282,7 +328,7 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setMode('signin')}
-                    className={`flex-1 flex items-center justify-center gap-1.5 rounded-lg border py-2 text-xs font-bold cursor-pointer ${
+                    className={`flex-1 flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-bold cursor-pointer ${
                       mode === 'signin'
                         ? 'border-purple-400 bg-purple-500/15 text-white'
                         : 'border-white/10 bg-[#131314] text-gray-400'
@@ -333,21 +379,10 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
                     />
                   </div>
 
-                  {errorMsg && (
-                    <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-300 leading-relaxed">
-                      {errorMsg}
-                    </div>
-                  )}
-                  {infoMsg && (
-                    <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-xs text-emerald-300">
-                      {infoMsg}
-                    </div>
-                  )}
-
                   <button
                     type="submit"
                     disabled={busy}
-                    className="w-full rounded-xl bg-purple-500 py-2.5 text-sm font-extrabold text-white hover:bg-purple-400 transition-colors cursor-pointer disabled:opacity-50"
+                    className="w-full min-h-[46px] rounded-xl bg-purple-500 border-b-4 border-purple-700 py-2.5 text-sm font-extrabold text-white hover:bg-purple-400 active:border-b-0 active:translate-y-[2px] transition-all cursor-pointer disabled:opacity-50"
                   >
                     {busy
                       ? 'جاري التنفيذ...'
