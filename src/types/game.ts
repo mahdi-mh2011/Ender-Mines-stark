@@ -152,7 +152,8 @@ export interface PlayerState {
   skins: Record<SkinId, OwnedSkin | undefined>;
   equippedSkin: SkinId | null;
   autoMinerActive: boolean;
-  autoMinerExpiresAt: number; // epoch ms
+  autoMinerExpiresAt: number; // epoch ms when running
+  autoMinerPausedRemainingMs: number; // frozen ms when paused
   banned: boolean;
   banReason: string;
   soundMuted: boolean;

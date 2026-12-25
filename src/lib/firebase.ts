@@ -130,6 +130,7 @@ export function loadLocalState(): PlayerState {
       ...parsed,
       // Security: non-admin local state cannot self-grant a paid subscription
       autoMinerExpiresAt: 0,
+      autoMinerPausedRemainingMs: 0,
       autoMinerActive: false,
       banned: false,
       banReason: '',
@@ -382,6 +383,7 @@ function mapDocToPlayerState(
     equippedSkin: (d.equippedSkin as SkinId | null) || null,
     autoMinerActive: Boolean(d.autoMinerActive),
     autoMinerExpiresAt: Number(d.autoMinerExpiresAt ?? 0),
+    autoMinerPausedRemainingMs: Number(d.autoMinerPausedRemainingMs ?? 0),
     banned: Boolean(d.banned),
     banReason: String(d.banReason ?? ''),
     soundMuted: Boolean(d.soundMuted),
@@ -456,6 +458,7 @@ function sanitizeStateForFirestore(state: PlayerState, uid: string) {
       equippedSkin,
       autoMinerActive: Boolean(state.autoMinerActive),
       autoMinerExpiresAt: safeNonNegInt(state.autoMinerExpiresAt),
+      autoMinerPausedRemainingMs: safeNonNegInt(state.autoMinerPausedRemainingMs),
       banned: Boolean(state.banned),
       banReason: (state.banReason || '').trim().slice(0, 200),
       soundMuted: Boolean(state.soundMuted),
@@ -507,6 +510,7 @@ export async function loadOrCreateCloudPlayer(
           username: displayName.slice(0, 32),
           autoMinerActive: false,
           autoMinerExpiresAt: 0,
+          autoMinerPausedRemainingMs: 0,
           banned: false,
           banReason: '',
         }

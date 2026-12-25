@@ -44,7 +44,7 @@ service cloud.firestore {
         'uid', 'username', 'coins', 'points', 'blocksBroken', 'level', 'rankTier',
         'pickaxeLevel', 'unlockedZones', 'currentZone', 'skills', 'inventory',
         'altarSlots', 'skins', 'equippedSkin', 'autoMinerActive', 'autoMinerExpiresAt',
-        'banned', 'banReason', 'soundMuted', 'soundVolume', 'updatedAt'
+        'autoMinerPausedRemainingMs', 'banned', 'banReason', 'soundMuted', 'soundVolume', 'updatedAt'
       ])
       && data.uid is string && data.uid == expectedUid && data.uid.size() <= 128
       && data.username is string && data.username.size() >= 1 && data.username.size() <= 32
@@ -63,11 +63,41 @@ service cloud.firestore {
       && (!('equippedSkin' in data) || data.equippedSkin == null || (data.equippedSkin is string && data.equippedSkin in ['steve', 'villager', 'enderman', 'dragon']))
       && data.autoMinerActive is bool
       && data.autoMinerExpiresAt is number && data.autoMinerExpiresAt >= 0
+      && (!('autoMinerPausedRemainingMs' in data) || (data.autoMinerPausedRemainingMs is number && data.autoMinerPausedRemainingMs >= 0))
       && data.banned is bool
       && data.banReason is string && data.banReason.size() <= 200
       && (!('soundMuted' in data) || data.soundMuted is bool)
       && (!('soundVolume' in data) || (data.soundVolume is number && data.soundVolume >= 0 && data.soundVolume <= 1))
       && data.updatedAt == request.time;
+    }
+
+    function isValidAutoMinerTransition(inc, ext) {
+      let extPaused = ('autoMinerPausedRemainingMs' in ext) ? ext.autoMinerPausedRemainingMs : 0;
+      let incPaused = ('autoMinerPausedRemainingMs' in inc) ? inc.autoMinerPausedRemainingMs : 0;
+      let extExp = ('autoMinerExpiresAt' in ext) ? ext.autoMinerExpiresAt : 0;
+      let extAct = ('autoMinerActive' in ext) ? ext.autoMinerActive : false;
+      return (
+        // 1. No change to subscription timer fields
+        (inc.autoMinerExpiresAt == extExp && incPaused == extPaused)
+        // 2. Clean stop / reset to 0
+        || (inc.autoMinerActive == false && inc.autoMinerExpiresAt == 0 && incPaused == 0)
+        // 3. Pause running subscription without losing time (+15s clock-skew tolerance)
+        || (
+          extAct == true
+          && inc.autoMinerActive == false
+          && inc.autoMinerExpiresAt == 0
+          && extExp > request.time.toMillis()
+          && incPaused <= extExp - request.time.toMillis() + 15000
+        )
+        // 4. Resume paused subscription from saved remaining duration (+15s clock-skew tolerance)
+        || (
+          extAct == false
+          && inc.autoMinerActive == true
+          && extPaused > 0
+          && incPaused == 0
+          && inc.autoMinerExpiresAt <= request.time.toMillis() + extPaused + 15000
+        )
+      );
     }
 
     function isValidSiteConfig(data) {
@@ -137,6 +167,7 @@ service cloud.firestore {
           request.auth.uid == userId
           && isValidUserSave(incoming(), userId)
           && incoming().autoMinerExpiresAt == 0
+          && (!('autoMinerPausedRemainingMs' in incoming()) || incoming().autoMinerPausedRemainingMs == 0)
           && incoming().autoMinerActive == false
           && incoming().banned == false
           && incoming().banReason == ''
@@ -152,7 +183,7 @@ service cloud.firestore {
             'username', 'coins', 'points', 'blocksBroken', 'level', 'rankTier',
             'pickaxeLevel', 'unlockedZones', 'currentZone', 'skills', 'inventory',
             'altarSlots', 'skins', 'equippedSkin', 'autoMinerActive', 'autoMinerExpiresAt',
-            'banned', 'banReason', 'soundMuted', 'soundVolume', 'updatedAt'
+            'autoMinerPausedRemainingMs', 'banned', 'banReason', 'soundMuted', 'soundVolume', 'updatedAt'
           ])
         )
         || (
@@ -160,10 +191,7 @@ service cloud.firestore {
           && (!('banned' in existing()) || existing().banned == false)
           && isValidUserSave(incoming(), userId)
           && incoming().uid == existing().uid
-          && (
-            ('autoMinerExpiresAt' in existing() && incoming().autoMinerExpiresAt == existing().autoMinerExpiresAt)
-            || (!('autoMinerExpiresAt' in existing()) && incoming().autoMinerExpiresAt == 0)
-          )
+          && isValidAutoMinerTransition(incoming(), existing())
           && (
             ('banned' in existing() && incoming().banned == existing().banned && incoming().banReason == existing().banReason)
             || (!('banned' in existing()) && incoming().banned == false && incoming().banReason == '')
@@ -171,8 +199,8 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'username', 'coins', 'points', 'blocksBroken', 'level', 'rankTier',
             'pickaxeLevel', 'unlockedZones', 'currentZone', 'skills', 'inventory',
-            'altarSlots', 'skins', 'equippedSkin', 'autoMinerActive',
-            'banned', 'banReason', 'soundMuted', 'soundVolume', 'updatedAt'
+            'altarSlots', 'skins', 'equippedSkin', 'autoMinerActive', 'autoMinerExpiresAt',
+            'autoMinerPausedRemainingMs', 'banned', 'banReason', 'soundMuted', 'soundVolume', 'updatedAt'
           ])
         )
       );

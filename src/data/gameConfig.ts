@@ -639,11 +639,45 @@ export function createInitialPlayerState(id = 'local-miner', username = 'معد�
     equippedSkin: null,
     autoMinerActive: false,
     autoMinerExpiresAt: 0,
+    autoMinerPausedRemainingMs: 0,
     banned: false,
     banReason: '',
     soundMuted: false,
     soundVolume: 0.8,
   };
+}
+
+export function getAutoMinerRemainingMs(
+  player: Pick<PlayerState, 'autoMinerActive' | 'autoMinerExpiresAt' | 'autoMinerPausedRemainingMs'>,
+  now = Date.now()
+): number {
+  if (player.autoMinerActive) {
+    return Math.max(0, player.autoMinerExpiresAt - now);
+  }
+  if ((player.autoMinerPausedRemainingMs || 0) > 0) {
+    return Math.max(0, player.autoMinerPausedRemainingMs);
+  }
+  return Math.max(0, player.autoMinerExpiresAt - now);
+}
+
+export function formatRemainingDuration(msLeft: number): string {
+  const totalSeconds = Math.max(0, Math.ceil(msLeft / 1000));
+  if (totalSeconds <= 0) return '0 ثانية';
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+
+  if (days > 0) {
+    return hours > 0 ? `${days} يوم و ${hours} ساعة` : `${days} يوم`;
+  }
+  if (hours > 0) {
+    return `${hours} س و ${mins} د و ${secs} ث`;
+  }
+  if (mins > 0) {
+    return `${mins} دقيقة و ${secs} ثانية`;
+  }
+  return `${secs} ثانية`;
 }
 
 export function formatNum(n: number): string {

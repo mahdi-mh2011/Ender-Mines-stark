@@ -9,6 +9,8 @@ import {
   ExternalLink,
   LogIn,
   LogOut,
+  Pause,
+  Play,
   Settings,
   ShieldCheck,
   User,
@@ -17,7 +19,13 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { computePlayerLevel, formatNum, RANK_TIERS } from '../data/gameConfig';
+import {
+  computePlayerLevel,
+  formatNum,
+  formatRemainingDuration,
+  getAutoMinerRemainingMs,
+  RANK_TIERS,
+} from '../data/gameConfig';
 import { FIREBASE_PROJECT_ID, formatFirebaseAuthError } from '../lib/firebase';
 import { PlayerState } from '../types/game';
 
@@ -35,6 +43,8 @@ interface AuthSetupModalProps {
   onUpdateUsername: (name: string) => void;
   onToggleMute: () => void;
   onChangeVolume: (vol: number) => void;
+  onTurnOnAutoMiner: () => void;
+  onTurnOffAutoMiner: () => void;
   onOpenCashShop: () => void;
   onClose: () => void;
 }
@@ -53,6 +63,8 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
   onUpdateUsername,
   onToggleMute,
   onChangeVolume,
+  onTurnOnAutoMiner,
+  onTurnOffAutoMiner,
   onOpenCashShop,
   onClose,
 }) => {
@@ -67,6 +79,7 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
   const [unauthorizedDomain, setUnauthorizedDomain] = useState<string | null>(null);
   const [copiedDomain, setCopiedDomain] = useState(false);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
 
   useEffect(() => {
     setSection(initialSection);
@@ -76,8 +89,15 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
       setUnauthorizedDomain(null);
       setCopiedDomain(false);
       setInfoMsg(null);
+      setNow(Date.now());
     }
   }, [initialSection, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || !player.autoMinerActive) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [isOpen, player.autoMinerActive, player.autoMinerExpiresAt, player.autoMinerPausedRemainingMs]);
 
   useEffect(() => {
     setNameInput(player.username);
@@ -86,7 +106,9 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
   if (!isOpen) return null;
 
   const { level, progressPct, nextLevelPoints, rank } = computePlayerLevel(player.points);
-  const hasAutoMiner = player.autoMinerExpiresAt > Date.now();
+  const autoMinerRemainingMs = getAutoMinerRemainingMs(player, now);
+  const hasAutoMiner = autoMinerRemainingMs > 0;
+  const autoMinerRunning = player.autoMinerActive && hasAutoMiner;
 
   const handleCopyDomain = async (domain: string) => {
     try {
@@ -500,26 +522,65 @@ export const AuthSetupModal: React.FC<AuthSetupModalProps> = ({
               </div>
             </div>
 
-            {/* Auto-Miner Subscription Shortcut */}
-            <div className="flex items-center justify-between gap-3 rounded-xl border border-white/10 bg-[#131314] p-4">
-              <div className="flex items-center gap-2.5">
-                <Bot className="h-5 w-5 text-emerald-400 shrink-0" />
-                <div>
-                  <div className="text-sm font-bold text-white">اشتراك التكسير التلقائي</div>
-                  <div className="text-xs text-gray-400">
-                    {hasAutoMiner ? 'الاشتراك مفعّل في حسابك' : 'بسعر ٥٠٠ د.ع شهرياً'}
+            {/* Auto-Miner Subscription Controls (Separate ON / OFF with preserved paused time) */}
+            <div className="rounded-xl border border-white/10 bg-[#131314] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <Bot className="h-5 w-5 text-emerald-400 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold text-white">التكسير التلقائي</div>
+                    <div className="text-xs text-gray-400 font-mono-num">
+                      {hasAutoMiner
+                        ? autoMinerRunning
+                          ? `يعمل الآن · متبقي ${formatRemainingDuration(autoMinerRemainingMs)}`
+                          : `متوقف — محفوظ ${formatRemainingDuration(autoMinerRemainingMs)}`
+                        : 'غير مفعّل (٥٠٠ د.ع شهرياً)'}
+                    </div>
                   </div>
                 </div>
+                {!hasAutoMiner && (
+                  <button
+                    onClick={() => {
+                      onClose();
+                      onOpenCashShop();
+                    }}
+                    className="rounded-lg bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20 whitespace-nowrap cursor-pointer"
+                  >
+                    عرض الباقة
+                  </button>
+                )}
               </div>
-              <button
-                onClick={() => {
-                  onClose();
-                  onOpenCashShop();
-                }}
-                className="rounded-lg bg-white/10 px-3 py-2 text-xs font-bold text-white hover:bg-white/20 whitespace-nowrap cursor-pointer"
-              >
-                {hasAutoMiner ? 'إدارة الاشتراك' : 'عرض الباقة'}
-              </button>
+
+              {hasAutoMiner && (
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={onTurnOnAutoMiner}
+                    disabled={autoMinerRunning}
+                    className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border-b-[3px] px-3 py-2 text-xs font-extrabold transition-all ${
+                      autoMinerRunning
+                        ? 'bg-emerald-500/25 border-emerald-600/40 text-emerald-200 opacity-60 cursor-default'
+                        : 'bg-emerald-500 border-emerald-700 text-black hover:bg-emerald-400 active:border-b-0 active:translate-y-[2px] cursor-pointer'
+                    }`}
+                  >
+                    <Play className="h-3.5 w-3.5 fill-current" />
+                    <span>تشغيل</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onTurnOffAutoMiner}
+                    disabled={!autoMinerRunning}
+                    className={`flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-b-[3px] px-3 py-2 text-xs font-extrabold transition-all ${
+                      !autoMinerRunning
+                        ? 'border-white/10 border-b-black/70 bg-[#1b1c1f] text-gray-400 opacity-60 cursor-default'
+                        : 'border-rose-500/50 border-b-rose-800 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 active:border-b active:translate-y-[2px] cursor-pointer'
+                    }`}
+                  >
+                    <Pause className="h-3.5 w-3.5 fill-current" />
+                    <span>إيقاف (حفظ الوقت)</span>
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Stark Company + Firebase Credit */}

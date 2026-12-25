@@ -1,36 +1,37 @@
-import React from 'react';
-import { Bot, Check, Lock, ShieldAlert, X } from 'lucide-react';
-import { CASH_SHOP_ITEMS } from '../data/gameConfig';
+import React, { useEffect, useState } from 'react';
+import { Bot, Check, Lock, Pause, Play, ShieldAlert, X } from 'lucide-react';
+import {
+  CASH_SHOP_ITEMS,
+  formatRemainingDuration,
+  getAutoMinerRemainingMs,
+} from '../data/gameConfig';
 import { PlayerState } from '../types/game';
 
 interface CashShopPanelProps {
   player: PlayerState;
-  onToggleAutoMiner: () => void;
+  onTurnOnAutoMiner: () => void;
+  onTurnOffAutoMiner: () => void;
   onClose: () => void;
-}
-
-function formatRemainingDuration(msLeft: number): string {
-  const totalMinutes = Math.max(1, Math.ceil(msLeft / 60_000));
-  if (totalMinutes < 60) {
-    return `${totalMinutes} دقيقة متبقية`;
-  }
-  const totalHours = Math.floor(totalMinutes / 60);
-  if (totalHours < 24) {
-    const mins = totalMinutes % 60;
-    return mins > 0 ? `${totalHours} ساعة و ${mins} دقيقة متبقية` : `${totalHours} ساعة متبقية`;
-  }
-  const days = Math.floor(totalHours / 24);
-  const remHours = totalHours % 24;
-  return remHours > 0 ? `${days} يوم و ${remHours} ساعة متبقية` : `${days} يوم متبقي`;
 }
 
 export const CashShopPanel: React.FC<CashShopPanelProps> = ({
   player,
-  onToggleAutoMiner,
+  onTurnOnAutoMiner,
+  onTurnOffAutoMiner,
   onClose,
 }) => {
-  const remainingMs = player.autoMinerExpiresAt - Date.now();
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    setNow(Date.now());
+    if (!player.autoMinerActive) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [player.autoMinerActive, player.autoMinerExpiresAt, player.autoMinerPausedRemainingMs]);
+
+  const remainingMs = getAutoMinerRemainingMs(player, now);
   const hasAutoMiner = remainingMs > 0;
+  const isRunning = player.autoMinerActive && hasAutoMiner;
 
   return (
     <div className="mx-auto w-full max-w-5xl rounded-2xl border border-white/10 bg-[#131314]/96 p-4 sm:p-6 shadow-2xl">
@@ -68,30 +69,50 @@ export const CashShopPanel: React.FC<CashShopPanelProps> = ({
         </div>
       </div>
 
-      {/* Active Auto-Miner Status Banner (Only if Admin or Gateway granted active subscription) */}
+      {/* Active Auto-Miner Controls (Separate Turn On & Turn Off buttons; pausing freezes remaining time!) */}
       {hasAutoMiner && (
-        <div className="mb-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4">
+        <div className="mb-5 flex flex-col md:flex-row md:items-center justify-between gap-4 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-4">
           <div className="flex items-center gap-3">
             <Bot className="h-6 w-6 text-emerald-400 shrink-0" />
             <div>
-              <div className="text-sm font-extrabold text-emerald-300">
-                اشتراك التكسير التلقائي مفعّل ({formatRemainingDuration(remainingMs)})
+              <div className="text-sm font-extrabold text-emerald-300 font-mono-num">
+                اشتراك التكسير التلقائي ({formatRemainingDuration(remainingMs)})
               </div>
-              <div className="text-xs text-gray-300 mt-0.5">
-                الحالة الحالية: {player.autoMinerActive ? 'يعمل تلقائياً الآن' : 'متوقف مؤقتاً'}
+              <div className="text-xs text-gray-200 mt-0.5">
+                {isRunning
+                  ? 'الحالة: يعمل الآن — الوقت يتناقص أثناء التشغيل'
+                  : 'الحالة: متوقف — الوقت محفوظ ولا ينقص عند الإيقاف'}
               </div>
             </div>
           </div>
-          <button
-            onClick={onToggleAutoMiner}
-            className={`rounded-xl px-4 py-2 text-xs font-extrabold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              player.autoMinerActive
-                ? 'bg-rose-500/20 border border-rose-500/40 text-rose-200 hover:bg-rose-500/30'
-                : 'bg-emerald-500 text-black hover:bg-emerald-400'
-            }`}
-          >
-            {player.autoMinerActive ? 'إيقاف التكسير التلقائي' : 'تشغيل التكسير التلقائي'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onTurnOnAutoMiner}
+              disabled={isRunning}
+              className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border-b-[3px] px-4 py-2 text-xs font-extrabold whitespace-nowrap transition-all ${
+                isRunning
+                  ? 'bg-emerald-500/25 border-emerald-600/40 text-emerald-200 opacity-60 cursor-default'
+                  : 'bg-emerald-500 border-emerald-700 text-black hover:bg-emerald-400 active:border-b-0 active:translate-y-[2px] cursor-pointer'
+              }`}
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>تشغيل</span>
+            </button>
+            <button
+              type="button"
+              onClick={onTurnOffAutoMiner}
+              disabled={!isRunning}
+              className={`flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-b-[3px] px-4 py-2 text-xs font-extrabold whitespace-nowrap transition-all ${
+                !isRunning
+                  ? 'border-white/10 border-b-black/70 bg-[#131314] text-gray-400 opacity-60 cursor-default'
+                  : 'border-rose-500/50 border-b-rose-800 bg-rose-500/20 text-rose-200 hover:bg-rose-500/30 active:border-b active:translate-y-[2px] cursor-pointer'
+              }`}
+            >
+              <Pause className="h-3.5 w-3.5 fill-current" />
+              <span>إيقاف</span>
+            </button>
+          </div>
         </div>
       )}
 

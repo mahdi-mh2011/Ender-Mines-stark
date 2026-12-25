@@ -31,6 +31,7 @@ import {
   ALTAR_ORE_IDS,
   computePlayerLevel,
   formatNum,
+  getAutoMinerRemainingMs,
   getSkillCost,
   getSkinStarMultiplier,
   ORES,
@@ -216,7 +217,7 @@ function EnderMinesApp() {
       : 0;
     const rareLuckPct = (skinDef?.rareLuckBonus ?? 0) * starMult;
     const levelInfo = computePlayerLevel(player.points);
-    const hasAutoMinerSub = player.autoMinerExpiresAt > Date.now();
+    const hasAutoMinerSub = getAutoMinerRemainingMs(player) > 0;
 
     return {
       pickaxe,
@@ -314,8 +315,13 @@ function EnderMinesApp() {
       cloudUser.displayName || 'معدّن الإندر',
       (remote) => {
         setPlayer((prev) => {
-          const subChanged = remote.autoMinerExpiresAt !== prev.autoMinerExpiresAt;
-          const subExtended = remote.autoMinerExpiresAt > prev.autoMinerExpiresAt;
+          const nowMs = Date.now();
+          const remoteRem = getAutoMinerRemainingMs(remote, nowMs);
+          const prevRem = getAutoMinerRemainingMs(prev, nowMs);
+          const subExtended = remoteRem > prevRem + 5000;
+          const subChanged =
+            remote.autoMinerExpiresAt !== prev.autoMinerExpiresAt ||
+            remote.autoMinerPausedRemainingMs !== prev.autoMinerPausedRemainingMs;
           const banChanged =
             remote.banned !== prev.banned || remote.banReason !== prev.banReason;
 
@@ -361,18 +367,25 @@ function EnderMinesApp() {
           }
 
           skipNextSyncRef.current = true;
+          const applyRemoteSub = !isDirtyRef.current || subExtended;
+          const nextExpiresAt = applyRemoteSub ? remote.autoMinerExpiresAt : prev.autoMinerExpiresAt;
+          const nextPausedMs = applyRemoteSub ? remote.autoMinerPausedRemainingMs : prev.autoMinerPausedRemainingMs;
+          const nextAutoActive = applyRemoteSub
+            ? remote.autoMinerExpiresAt <= nowMs
+              ? false
+              : subExtended
+                ? true
+                : remote.autoMinerActive
+            : prev.autoMinerActive;
+
           return {
             ...prev,
             username: nextUsername,
             banned: remote.banned,
             banReason: remote.banReason,
-            autoMinerExpiresAt: remote.autoMinerExpiresAt,
-            autoMinerActive:
-              remote.autoMinerExpiresAt <= Date.now()
-                ? false
-                : subExtended
-                  ? true
-                  : prev.autoMinerActive,
+            autoMinerExpiresAt: nextExpiresAt,
+            autoMinerPausedRemainingMs: nextPausedMs,
+            autoMinerActive: nextAutoActive,
             skins: mergedSkins,
             equippedSkin: nextEquippedSkin,
           };
@@ -520,7 +533,12 @@ function EnderMinesApp() {
 
     const timer = window.setInterval(() => {
       if (Date.now() >= playerRef.current.autoMinerExpiresAt) {
-        setPlayer((prev) => ({ ...prev, autoMinerActive: false }));
+        setPlayer((prev) => ({
+          ...prev,
+          autoMinerActive: false,
+          autoMinerExpiresAt: 0,
+          autoMinerPausedRemainingMs: 0,
+        }));
         showToast('انتهت مدة اشتراك التكسير التلقائي', 'error');
         return;
       }
@@ -749,17 +767,59 @@ function EnderMinesApp() {
     });
   };
 
-  // Auto-Miner toggle (Strictly locked unless granted active subscription via payment gateway or Admin)
-  const handleToggleAutoMiner = () => {
-    if (!activeStats.hasAutoMinerSub) {
+  // Auto-Miner explicit ON / OFF controls (pausing freezes remaining time so zero time is wasted!)
+  const handleTurnOnAutoMiner = () => {
+    const now = Date.now();
+    const rem = getAutoMinerRemainingMs(playerRef.current, now);
+    if (rem <= 0) {
       showToast('الاشتراك مقفل: يتطلب الدفع عبر بوابة دفع أو التفعيل من الإدارة', 'error');
       setActiveTab('cashshop');
       return;
     }
-    setPlayer((prev) => ({
-      ...prev,
-      autoMinerActive: !prev.autoMinerActive,
-    }));
+    if (playerRef.current.autoMinerActive && playerRef.current.autoMinerExpiresAt > now) {
+      return;
+    }
+    setPlayer((prev) => {
+      const currentNow = Date.now();
+      const preserved = getAutoMinerRemainingMs(prev, currentNow);
+      if (preserved <= 0) return prev;
+      return {
+        ...prev,
+        autoMinerActive: true,
+        autoMinerExpiresAt: currentNow + preserved,
+        autoMinerPausedRemainingMs: 0,
+      };
+    });
+    showToast('تم تشغيل التكسير التلقائي');
+  };
+
+  const handleTurnOffAutoMiner = () => {
+    const now = Date.now();
+    const rem = getAutoMinerRemainingMs(playerRef.current, now);
+    if (!playerRef.current.autoMinerActive && playerRef.current.autoMinerPausedRemainingMs > 0) {
+      return;
+    }
+    setPlayer((prev) => {
+      const currentNow = Date.now();
+      const preserved = getAutoMinerRemainingMs(prev, currentNow);
+      return {
+        ...prev,
+        autoMinerActive: false,
+        autoMinerExpiresAt: 0,
+        autoMinerPausedRemainingMs: preserved,
+      };
+    });
+    if (rem > 0) {
+      showToast('تم إيقاف التكسير التلقائي وحفظ الوقت المتبقي');
+    }
+  };
+
+  const handleToggleAutoMiner = () => {
+    if (playerRef.current.autoMinerActive) {
+      handleTurnOffAutoMiner();
+    } else {
+      handleTurnOnAutoMiner();
+    }
   };
 
   const shortcutHandlersRef = useRef({ handleSelectZone, handleToggleAutoMiner });
@@ -991,6 +1051,8 @@ function EnderMinesApp() {
           onChangeVolume={(vol) =>
             setPlayer((prev) => ({ ...prev, soundVolume: vol, soundMuted: vol <= 0.01 }))
           }
+          onTurnOnAutoMiner={handleTurnOnAutoMiner}
+          onTurnOffAutoMiner={handleTurnOffAutoMiner}
           onOpenCashShop={() => {}}
           onClose={() => setAuthModalOpen(false)}
         />
@@ -1364,7 +1426,8 @@ function EnderMinesApp() {
             {activeTab === 'cashshop' && (
               <CashShopPanel
                 player={player}
-                onToggleAutoMiner={handleToggleAutoMiner}
+                onTurnOnAutoMiner={handleTurnOnAutoMiner}
+                onTurnOffAutoMiner={handleTurnOffAutoMiner}
                 onClose={() => setActiveTab('mine')}
               />
             )}
@@ -1466,6 +1529,8 @@ function EnderMinesApp() {
         onChangeVolume={(vol) =>
           setPlayer((prev) => ({ ...prev, soundVolume: vol, soundMuted: vol <= 0.01 }))
         }
+        onTurnOnAutoMiner={handleTurnOnAutoMiner}
+        onTurnOffAutoMiner={handleTurnOffAutoMiner}
         onOpenCashShop={() => setActiveTab('cashshop')}
         onClose={() => setAuthModalOpen(false)}
       />

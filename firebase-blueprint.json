@@ -31,6 +31,7 @@
         "equippedSkin": { "type": "string" },
         "autoMinerActive": { "type": "boolean" },
         "autoMinerExpiresAt": { "type": "number" },
+        "autoMinerPausedRemainingMs": { "type": "number" },
         "banned": { "type": "boolean" },
         "banReason": { "type": "string", "maxLength": 200 },
         "soundMuted": { "type": "boolean" },
