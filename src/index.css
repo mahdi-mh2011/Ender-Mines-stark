@@ -1,0 +1,57 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    color-scheme: dark;
+  }
+
+  html, body {
+    font-family: 'Cairo', system-ui, -apple-system, sans-serif;
+    background-color: #131314;
+    color: #f3f4f6;
+  }
+
+  .font-mono-num {
+    font-family: 'IBM Plex Mono', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Custom sleek dark scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #131314;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #2c2e33;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3f4249;
+}
+
+@keyframes floatHitText {
+  0% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(0.85);
+  }
+  20% {
+    opacity: 1;
+    transform: translate(-50%, -18px) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -62px) scale(0.95);
+  }
+}
+
+.animate-hit-text {
+  animation: floatHitText 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}

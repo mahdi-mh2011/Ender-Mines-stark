@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "UserSave": {
+      "title": "UserSave",
+      "description": "Private full game save state for an authenticated miner",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32
+        },
+        "coins": { "type": "number" },
+        "points": { "type": "number" },
+        "blocksBroken": { "type": "number" },
+        "level": { "type": "number" },
+        "rankTier": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "pickaxeLevel": { "type": "number" },
+        "unlockedZones": { "type": "array" },
+        "currentZone": { "type": "string", "enum": ["surface", "cavern", "ender"] },
+        "skills": { "type": "object" },
+        "inventory": { "type": "object" },
+        "altarSlots": { "type": "object" },
+        "skins": { "type": "object" },
+        "equippedSkin": { "type": "string" },
+        "autoMinerActive": { "type": "boolean" },
+        "autoMinerExpiresAt": { "type": "number" },
+        "banned": { "type": "boolean" },
+        "banReason": { "type": "string", "maxLength": 200 },
+        "soundMuted": { "type": "boolean" },
+        "soundVolume": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "coins",
+        "points",
+        "blocksBroken",
+        "level",
+        "rankTier",
+        "pickaxeLevel",
+        "unlockedZones",
+        "currentZone",
+        "skills",
+        "inventory",
+        "altarSlots",
+        "skins",
+        "autoMinerActive",
+        "autoMinerExpiresAt",
+        "banned",
+        "banReason",
+        "updatedAt"
+      ]
+    },
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Global site maintenance toggle controlled by admin",
+      "type": "object",
+      "properties": {
+        "maintenanceMode": { "type": "boolean" },
+        "maintenanceMessage": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["maintenanceMode", "maintenanceMessage", "updatedAt"]
+    },
+    "LeaderboardEntry": {
+      "title": "LeaderboardEntry",
+      "description": "Public non-PII leaderboard profile for a miner",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "username": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "points": { "type": "number" },
+        "level": { "type": "number" },
+        "rankTier": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "pickaxeLevel": { "type": "number" },
+        "equippedSkin": { "type": "string" },
+        "equippedSkinStars": { "type": "number" },
+        "blocksBroken": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "username",
+        "points",
+        "level",
+        "rankTier",
+        "pickaxeLevel",
+        "equippedSkinStars",
+        "blocksBroken",
+        "updatedAt"
+      ]
+    },
+    "MarketListing": {
+      "title": "MarketListing",
+      "description": "Player-to-player ore marketplace listing",
+      "type": "object",
+      "properties": {
+        "sellerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sellerName": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "oreId": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "quantity": { "type": "number" },
+        "price": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "sold", "cancelled"] },
+        "buyerId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sellerId",
+        "sellerName",
+        "oreId",
+        "quantity",
+        "price",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MarketPayout": {
+      "title": "MarketPayout",
+      "description": "Claimable coin payout created when a listing is bought",
+      "type": "object",
+      "properties": {
+        "listingId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "sellerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buyerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "amount": { "type": "number" },
+        "claimed": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["listingId", "sellerId", "buyerId", "amount", "claimed", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserSave" },
+      "description": "Private save document per authenticated user"
+    },
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Global site maintenance settings controlled by admin"
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardEntry" },
+      "description": "Public leaderboard document per authenticated user"
+    },
+    "/market_listings/{listingId}": {
+      "schema": { "$ref": "#/entities/MarketListing" },
+      "description": "Active and completed player marketplace listings"
+    },
+    "/market_payouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/MarketPayout" },
+      "description": "Claimable payouts for sellers after a marketplace purchase"
+    }
+  }
+}

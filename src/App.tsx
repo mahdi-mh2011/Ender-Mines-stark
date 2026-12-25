@@ -1,0 +1,1394 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import {
+  Award,
+  Ban,
+  Bot,
+  Camera,
+  ChevronDown,
+  ChevronUp,
+  Coins,
+  Lock,
+  LogOut,
+  Pickaxe,
+  RotateCcw,
+  ShieldAlert,
+  Sparkles,
+  Star,
+  Trophy,
+  Wrench,
+} from 'lucide-react';
+import { AltarSkinsPanel } from './components/AltarSkinsPanel';
+import { AuthSetupModal } from './components/AuthSetupModal';
+import { CashShopPanel } from './components/CashShopPanel';
+import { LeaderboardPanel } from './components/LeaderboardPanel';
+import { MarketplacePanel } from './components/MarketplacePanel';
+import { MiningCanvas } from './components/MiningCanvas';
+import { TopBar } from './components/TopBar';
+import { UpgradesPanel } from './components/UpgradesPanel';
+import {
+  ALTAR_ORE_IDS,
+  computePlayerLevel,
+  formatNum,
+  getSkillCost,
+  getSkinStarMultiplier,
+  ORES,
+  PICKAXES,
+  SKILLS,
+  SKIN_ORDER,
+  SKINS,
+  ZONE_ORDER,
+  ZONES,
+} from './data/gameConfig';
+import {
+  auth,
+  buyCloudMarketListing,
+  cancelCloudMarketListing,
+  claimCloudSellerPayouts,
+  createCloudMarketListing,
+  loadLocalMarketListings,
+  loadLocalState,
+  loadOrCreateCloudPlayer,
+  saveLocalMarketListings,
+  saveLocalState,
+  signInWithEmail,
+  signInWithGooglePopup,
+  signOutFirebase,
+  signUpWithEmail,
+  subscribeLeaderboard,
+  subscribeMarketListings,
+  subscribeSiteConfig,
+  subscribeUserProfile,
+  syncCloudPlayerState,
+  testFirestoreConnection,
+} from './lib/firebase';
+import {
+  FloatingHit,
+  LeaderboardEntry,
+  MarketListing,
+  OreId,
+  PlayerState,
+  SiteConfig,
+  SkillId,
+  SkinId,
+  TabId,
+  ZoneId,
+} from './types/game';
+import { soundEngine } from './utils/audio';
+
+function rollOreForZone(zoneId: ZoneId, luckLevel: number, skinRareLuckPct: number): OreId {
+  const oreIds = ZONES[zoneId].ores;
+  const luckMult = 1 + luckLevel * 0.15 + skinRareLuckPct / 100;
+
+  const weighted = oreIds.map((id) => {
+    const def = ORES[id];
+    const rareBoost =
+      def.rarity === 'mythic'
+        ? luckMult * 1.35
+        : def.rarity === 'rare'
+          ? luckMult * 1.15
+          : def.rarity === 'uncommon'
+            ? 1 + (luckMult - 1) * 0.45
+            : 1;
+    return { id, w: def.weight * rareBoost };
+  });
+
+  const total = weighted.reduce((acc, item) => acc + item.w, 0);
+  let r = Math.random() * total;
+  for (const item of weighted) {
+    r -= item.w;
+    if (r <= 0) return item.id;
+  }
+  return weighted[0].id;
+}
+
+class ErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: '' };
+  }
+  static getDerivedStateFromError(err: Error) {
+    return { hasError: true, message: err.message };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[#131314] p-6 text-center text-white">
+          <div className="max-w-md rounded-2xl border border-white/10 bg-[#1b1c1f] p-6">
+            <h2 className="text-lg font-extrabold text-rose-400">حدث خطأ غير متوقع</h2>
+            <p className="mt-2 text-xs text-gray-300 break-words">{this.state.message}</p>
+            <button
+              onClick={() => window.location.reload()}
+              className="mt-4 rounded-xl bg-purple-500 px-4 py-2 text-xs font-bold text-white cursor-pointer"
+            >
+              إعادة تحميل اللعبة
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+function EnderMinesApp() {
+  const [player, setPlayer] = useState<PlayerState>(() => {
+    const init = loadLocalState();
+    soundEngine.muted = init.soundMuted;
+    soundEngine.volume = init.soundVolume;
+    return init;
+  });
+  const [cloudUser, setCloudUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [siteConfig, setSiteConfig] = useState<SiteConfig>({
+    maintenanceMode: false,
+    maintenanceMessage: '',
+  });
+
+  const [activeTab, setActiveTab] = useState<TabId>('mine');
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [holdMining, setHoldMining] = useState(false);
+  const [cameraOrbitMode, setCameraOrbitMode] = useState(false);
+  const [resetCameraSeq, setResetCameraSeq] = useState(0);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalSection, setAuthModalSection] = useState<'account' | 'settings'>('account');
+
+  // Active Ore block state
+  const [currentOreId, setCurrentOreId] = useState<OreId>(() =>
+    rollOreForZone(player.currentZone, player.skills.luck, 0)
+  );
+  const [oreHp, setOreHp] = useState<number>(() => ORES[currentOreId].hp);
+  const [externalStrikeSeq, setExternalStrikeSeq] = useState(0);
+  const [floatingHits, setFloatingHits] = useState<FloatingHit[]>([]);
+
+  // Market & Leaderboard state
+  const [marketListings, setMarketListings] = useState<MarketListing[]>(() =>
+    loadLocalMarketListings()
+  );
+  const [marketBusyId, setMarketBusyId] = useState<string | null>(null);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+
+  // Altar pull state
+  const [lastPullResult, setLastPullResult] = useState<{
+    skinId: SkinId;
+    stars: number;
+    isDuplicate: boolean;
+  } | null>(null);
+  const [isPullingPack, setIsPullingPack] = useState(false);
+
+  // Notification banner
+  const [toast, setToast] = useState<{ text: string; tone: 'success' | 'error' } | null>(null);
+  const hitCounterRef = useRef(1);
+  const syncTimerRef = useRef<number | null>(null);
+  const isDirtyRef = useRef(false);
+  const skipNextSyncRef = useRef(false);
+  const playerRef = useRef(player);
+  playerRef.current = player;
+
+  const showToast = useCallback((text: string, tone: 'success' | 'error' = 'success') => {
+    setToast({ text, tone });
+    window.setTimeout(() => {
+      setToast((prev) => (prev?.text === text ? null : prev));
+    }, 3200);
+  }, []);
+
+  // Derived stats
+  const activeStats = useMemo(() => {
+    const pickaxe = PICKAXES[Math.max(0, Math.min(PICKAXES.length - 1, player.pickaxeLevel - 1))];
+    const skinDef = player.equippedSkin ? SKINS[player.equippedSkin] : null;
+    const skinStars = player.equippedSkin ? player.skins[player.equippedSkin]?.stars ?? 1 : 1;
+    const starMult = skinDef ? getSkinStarMultiplier(skinStars) : 1;
+
+    const speedFactor =
+      1 + player.skills.speed * 0.12 + ((skinDef?.speedBonus ?? 0) / 100) * starMult;
+    const swingIntervalMs = Math.max(90, Math.round(360 / speedFactor));
+
+    const powerMult = 1 + ((skinDef?.powerBonus ?? 0) / 100) * starMult;
+    const critChance = Math.min(0.65, 0.05 + player.skills.crit * 0.035);
+    const doubleStrikeChance = skinDef
+      ? Math.min(0.85, skinDef.doubleStrikeChance * starMult)
+      : 0;
+    const rareLuckPct = (skinDef?.rareLuckBonus ?? 0) * starMult;
+    const levelInfo = computePlayerLevel(player.points);
+    const hasAutoMinerSub = player.autoMinerExpiresAt > Date.now();
+
+    return {
+      pickaxe,
+      skinDef,
+      skinStars,
+      starMult,
+      swingIntervalMs,
+      powerMult,
+      critChance,
+      doubleStrikeChance,
+      rareLuckPct,
+      levelInfo,
+      hasAutoMinerSub,
+    };
+  }, [player]);
+
+  const isAdminUser = Boolean(
+    cloudUser?.email === 'mahdimhmd06mm@gmail.com' && cloudUser?.emailVerified
+  );
+
+  // Keep sound engine synced
+  useEffect(() => {
+    soundEngine.muted = player.soundMuted;
+    soundEngine.volume = player.soundVolume;
+  }, [player.soundMuted, player.soundVolume]);
+
+  // Test Firestore connection on boot
+  useEffect(() => {
+    testFirestoreConnection();
+  }, []);
+
+  // Global Site Maintenance Mode Subscription
+  useEffect(() => {
+    const unsub = subscribeSiteConfig((cfg) => {
+      setSiteConfig(cfg);
+    });
+    return unsub;
+  }, []);
+
+  // Firebase Auth listener
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
+      setCloudUser(user);
+      setAuthReady(true);
+      if (user) {
+        try {
+          const loaded = await loadOrCreateCloudPlayer(user, playerRef.current);
+          const claimedCoins = loaded.banned ? 0 : await claimCloudSellerPayouts(user.uid);
+          const finalState =
+            claimedCoins > 0
+              ? {
+                  ...loaded,
+                  coins:
+                    loaded.coins +
+                    (loaded.equippedSkin === 'villager'
+                      ? Math.round(claimedCoins * 1.25)
+                      : claimedCoins),
+                }
+              : loaded;
+
+          skipNextSyncRef.current = true;
+          isDirtyRef.current = false;
+          setPlayer(finalState);
+          const nextOre = rollOreForZone(finalState.currentZone, finalState.skills.luck, 0);
+          setCurrentOreId(nextOre);
+          setOreHp(ORES[nextOre].hp);
+          if (claimedCoins > 0) {
+            showToast(`تم استلام ${formatNum(claimedCoins)} عملة من مبيعاتك في المتجر!`);
+          }
+        } catch {
+          // Handled inside firebase.ts
+        }
+      }
+    });
+    return unsub;
+  }, [showToast]);
+
+  // Live User Profile Subscription (receives admin bans, granted subscriptions, granted skins/heroes)
+  useEffect(() => {
+    if (!cloudUser) return;
+    const unsub = subscribeUserProfile(
+      cloudUser.uid,
+      cloudUser.displayName || 'معدّن الإندر',
+      (remote) => {
+        setPlayer((prev) => {
+          const subChanged = remote.autoMinerExpiresAt !== prev.autoMinerExpiresAt;
+          const subExtended = remote.autoMinerExpiresAt > prev.autoMinerExpiresAt;
+          const banChanged =
+            remote.banned !== prev.banned || remote.banReason !== prev.banReason;
+
+          let mergedSkins = { ...prev.skins };
+          let skinGranted = false;
+          if (!isDirtyRef.current) {
+            SKIN_ORDER.forEach((id) => {
+              const rSkin = remote.skins[id];
+              const lSkin = prev.skins[id];
+              if (rSkin && (!lSkin || rSkin.stars !== lSkin.stars)) {
+                skinGranted = true;
+              }
+            });
+            mergedSkins = { ...remote.skins };
+          } else {
+            SKIN_ORDER.forEach((id) => {
+              const rSkin = remote.skins[id];
+              const lSkin = prev.skins[id];
+              if (rSkin && (!lSkin || rSkin.stars > lSkin.stars)) {
+                skinGranted = true;
+                mergedSkins[id] = rSkin;
+              }
+            });
+          }
+
+          const nextUsername = !isDirtyRef.current ? remote.username : prev.username;
+          const nextEquippedSkin = !isDirtyRef.current ? remote.equippedSkin : prev.equippedSkin;
+
+          if (
+            !subChanged &&
+            !banChanged &&
+            !skinGranted &&
+            nextUsername === prev.username &&
+            nextEquippedSkin === prev.equippedSkin
+          ) {
+            return prev;
+          }
+
+          if (subExtended) {
+            showToast('تم تفعيل أو تمديد اشتراك التكسير التلقائي لحسابك!');
+          } else if (skinGranted) {
+            showToast('تمت إضافة سكن / بطل جديد لحسابك من الإدارة!');
+          }
+
+          skipNextSyncRef.current = true;
+          return {
+            ...prev,
+            username: nextUsername,
+            banned: remote.banned,
+            banReason: remote.banReason,
+            autoMinerExpiresAt: remote.autoMinerExpiresAt,
+            autoMinerActive:
+              remote.autoMinerExpiresAt <= Date.now()
+                ? false
+                : subExtended
+                  ? true
+                  : prev.autoMinerActive,
+            skins: mergedSkins,
+            equippedSkin: nextEquippedSkin,
+          };
+        });
+      }
+    );
+    return unsub;
+  }, [cloudUser, showToast]);
+
+  // Live Leaderboard Subscription (public non-PII collection)
+  useEffect(() => {
+    const unsub = subscribeLeaderboard((entries) => {
+      setLeaderboard(entries);
+    });
+    return unsub;
+  }, []);
+
+  // Live Marketplace Subscription when authenticated
+  useEffect(() => {
+    if (!authReady || !cloudUser) {
+      setMarketListings(loadLocalMarketListings());
+      return;
+    }
+    const unsub = subscribeMarketListings(cloudUser.uid, (items) => {
+      setMarketListings(items);
+    });
+    return unsub;
+  }, [authReady, cloudUser]);
+
+  // Local persistence + Debounced Firestore Sync (respects >= 1.5s debounce)
+  useEffect(() => {
+    saveLocalState(player);
+    if (!cloudUser || player.banned) return;
+
+    if (skipNextSyncRef.current) {
+      skipNextSyncRef.current = false;
+      return;
+    }
+
+    isDirtyRef.current = true;
+    if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    syncTimerRef.current = window.setTimeout(() => {
+      syncCloudPlayerState(player, cloudUser.uid)
+        .then(() => {
+          isDirtyRef.current = false;
+        })
+        .catch(() => {});
+    }, 1800);
+
+    return () => {
+      if (syncTimerRef.current) window.clearTimeout(syncTimerRef.current);
+    };
+  }, [player, cloudUser]);
+
+  const pushFloatingHit = useCallback((hit: Omit<FloatingHit, 'id'>) => {
+    const id = hitCounterRef.current++;
+    setFloatingHits((prev) => [...prev.slice(-14), { ...hit, id }]);
+    window.setTimeout(() => {
+      setFloatingHits((prev) => prev.filter((item) => item.id !== id));
+    }, 760);
+  }, []);
+
+  // Core Mining Strike Handler
+  const handleSwingStrike = useCallback(
+    (screenX: number, screenY: number) => {
+      const ore = ORES[currentOreId];
+      const isCrit = Math.random() < activeStats.critChance;
+      const isDouble = Math.random() < activeStats.doubleStrikeChance;
+
+      let dmg = Math.round(activeStats.pickaxe.baseDamage * activeStats.powerMult);
+      if (isCrit) dmg = Math.round(dmg * 2.4);
+      if (isDouble) dmg = Math.round(dmg * 1.85);
+
+      const nextHp = oreHp - dmg;
+      const offsetX = screenX + (Math.random() - 0.5) * 44;
+      const offsetY = screenY - 24 + (Math.random() - 0.5) * 18;
+
+      if (nextHp > 0) {
+        setOreHp(nextHp);
+        soundEngine.playHit(isCrit || isDouble, 0.9 + (1 - nextHp / ore.hp) * 0.3);
+        pushFloatingHit({
+          text: `-${formatNum(dmg)}`,
+          subtext: isDouble ? 'ضربة مزدوجة!' : isCrit ? 'ضربة حرجة!' : undefined,
+          isCrit: isCrit || isDouble,
+          isDouble,
+          x: offsetX,
+          y: offsetY,
+          color: isDouble ? '#e879f9' : isCrit ? '#fbbf24' : '#f3f4f6',
+        });
+      } else {
+        const gainedCoins = ore.coinValue;
+        const gainedPoints = Math.round(ore.pointValue * activeStats.pickaxe.multiplier);
+        const bonusDrop = Math.random() < Math.min(0.35, player.skills.luck * 0.02) ? 2 : 1;
+
+        soundEngine.playBreak(ore.rarity === 'rare' || ore.rarity === 'mythic');
+
+        pushFloatingHit({
+          text: `+${formatNum(gainedCoins)} عملة`,
+          subtext: `+${formatNum(gainedPoints)} نقطة · +${bonusDrop} ${ore.name}`,
+          isCrit: true,
+          isBreak: true,
+          x: screenX,
+          y: screenY - 36,
+          color: ore.veinColor,
+        });
+
+        setPlayer((prev) => ({
+          ...prev,
+          coins: prev.coins + gainedCoins,
+          points: prev.points + gainedPoints,
+          blocksBroken: prev.blocksBroken + 1,
+          inventory: {
+            ...prev.inventory,
+            [ore.id]: (prev.inventory[ore.id] || 0) + bonusDrop,
+          },
+        }));
+
+        const nextOreId = rollOreForZone(
+          player.currentZone,
+          player.skills.luck,
+          activeStats.rareLuckPct
+        );
+        setCurrentOreId(nextOreId);
+        setOreHp(ORES[nextOreId].hp);
+      }
+    },
+    [
+      activeStats,
+      currentOreId,
+      oreHp,
+      player.currentZone,
+      player.skills.luck,
+      pushFloatingHit,
+    ]
+  );
+
+  // Auto-Miner Subscription Loop (500 IQD / month)
+  const strikeRef = useRef(handleSwingStrike);
+  strikeRef.current = handleSwingStrike;
+
+  useEffect(() => {
+    if (!player.autoMinerActive || !activeStats.hasAutoMinerSub) return;
+    if (player.banned || (siteConfig.maintenanceMode && !isAdminUser)) return;
+    if (activeTab !== 'mine' || authModalOpen) return;
+
+    const timer = window.setInterval(() => {
+      if (Date.now() >= playerRef.current.autoMinerExpiresAt) {
+        setPlayer((prev) => ({ ...prev, autoMinerActive: false }));
+        showToast('انتهت مدة اشتراك التكسير التلقائي', 'error');
+        return;
+      }
+      setExternalStrikeSeq((s) => s + 1);
+      strikeRef.current(window.innerWidth / 2, window.innerHeight * 0.42);
+    }, activeStats.swingIntervalMs);
+
+    return () => window.clearInterval(timer);
+  }, [
+    player.autoMinerActive,
+    player.banned,
+    siteConfig.maintenanceMode,
+    isAdminUser,
+    activeStats.hasAutoMinerSub,
+    activeStats.swingIntervalMs,
+    activeTab,
+    authModalOpen,
+    showToast,
+  ]);
+
+  // Ensure hold-to-mine button releases cleanly on pointerup / blur / modal open
+  useEffect(() => {
+    const release = () => setHoldMining(false);
+    window.addEventListener('pointerup', release);
+    window.addEventListener('pointercancel', release);
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
+      window.removeEventListener('blur', release);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTab !== 'mine' || authModalOpen) {
+      setHoldMining(false);
+    }
+  }, [activeTab, authModalOpen]);
+
+  // Zone selection / unlock
+  const handleSelectZone = (zoneId: ZoneId) => {
+    const zone = ZONES[zoneId];
+    if (player.unlockedZones.includes(zoneId)) {
+      if (player.currentZone === zoneId) return;
+      const nextOre = rollOreForZone(zoneId, player.skills.luck, activeStats.rareLuckPct);
+      setPlayer((prev) => ({ ...prev, currentZone: zoneId }));
+      setCurrentOreId(nextOre);
+      setOreHp(ORES[nextOre].hp);
+      return;
+    }
+
+    if (player.coins < zone.unlockCost) {
+      showToast(`تحتاج ${formatNum(zone.unlockCost)} عملة لفتح ${zone.name}`, 'error');
+      return;
+    }
+
+    soundEngine.playUpgrade();
+    const nextOre = rollOreForZone(zoneId, player.skills.luck, activeStats.rareLuckPct);
+    setPlayer((prev) => ({
+      ...prev,
+      coins: prev.coins - zone.unlockCost,
+      unlockedZones: [...prev.unlockedZones, zoneId],
+      currentZone: zoneId,
+    }));
+    setCurrentOreId(nextOre);
+    setOreHp(ORES[nextOre].hp);
+    showToast(`تم فتح ${zone.name}!`);
+  };
+
+  // Pickaxe & Skills
+  const handleUpgradePickaxe = () => {
+    const nextPickaxe = PICKAXES[player.pickaxeLevel];
+    if (!nextPickaxe) return;
+    if (player.coins < nextPickaxe.upgradeCost) {
+      showToast('رصيد العملات غير كافٍ للترقية', 'error');
+      return;
+    }
+    soundEngine.playUpgrade();
+    setPlayer((prev) => ({
+      ...prev,
+      coins: prev.coins - nextPickaxe.upgradeCost,
+      pickaxeLevel: nextPickaxe.level,
+    }));
+    showToast(`تمت الترقية إلى ${nextPickaxe.name} (${nextPickaxe.multiplier}x)!`);
+  };
+
+  const handleUpgradeSkill = (skillId: SkillId) => {
+    const def = SKILLS[skillId];
+    const currLvl = player.skills[skillId] || 0;
+    if (currLvl >= def.maxLevel) return;
+    const cost = getSkillCost(skillId, currLvl);
+    if (player.coins < cost) {
+      showToast('رصيد العملات غير كافٍ', 'error');
+      return;
+    }
+    soundEngine.playUpgrade();
+    setPlayer((prev) => ({
+      ...prev,
+      coins: prev.coins - cost,
+      skills: {
+        ...prev.skills,
+        [skillId]: currLvl + 1,
+      },
+    }));
+  };
+
+  const handleQuickSellOre = (oreId: OreId, qty: number) => {
+    const owned = player.inventory[oreId] || 0;
+    if (owned < qty || qty <= 0) return;
+    const mult = player.equippedSkin === 'villager' ? 1.25 : 1;
+    const earned = Math.round(ORES[oreId].coinValue * qty * mult);
+
+    soundEngine.playUpgrade();
+    setPlayer((prev) => {
+      const nextInv = { ...prev.inventory };
+      const rem = (nextInv[oreId] || 0) - qty;
+      if (rem <= 0) delete nextInv[oreId];
+      else nextInv[oreId] = rem;
+      return { ...prev, coins: prev.coins + earned, inventory: nextInv };
+    });
+    showToast(`تم بيع ${qty} × ${ORES[oreId].name} مقابل ${formatNum(earned)} عملة`);
+  };
+
+  const handleQuickSellAll = () => {
+    const mult = player.equippedSkin === 'villager' ? 1.25 : 1;
+    let earned = 0;
+    (Object.entries(player.inventory) as [OreId, number][]).forEach(([id, qty]) => {
+      if (qty > 0) earned += Math.round(ORES[id].coinValue * qty * mult);
+    });
+    if (earned <= 0) return;
+    soundEngine.playUpgrade();
+    setPlayer((prev) => ({ ...prev, coins: prev.coins + earned, inventory: {} }));
+    showToast(`تم بيع جميع المعادن مقابل ${formatNum(earned)} عملة`);
+  };
+
+  // Altar & Skins
+  const handlePlaceAltarOre = (oreId: OreId) => {
+    if (!ALTAR_ORE_IDS.includes(oreId)) return;
+    const slotKey = oreId as keyof PlayerState['altarSlots'];
+    if (player.altarSlots[slotKey]) return;
+    const owned = player.inventory[oreId] || 0;
+    if (owned < 1) {
+      showToast(`تحتاج إلى 1 ${ORES[oreId].name}`, 'error');
+      return;
+    }
+
+    soundEngine.playHit(true, 1.3);
+    setPlayer((prev) => {
+      const nextInv = { ...prev.inventory };
+      const rem = (nextInv[oreId] || 0) - 1;
+      if (rem <= 0) delete nextInv[oreId];
+      else nextInv[oreId] = rem;
+      return {
+        ...prev,
+        inventory: nextInv,
+        altarSlots: { ...prev.altarSlots, [slotKey]: true },
+      };
+    });
+  };
+
+  const handleOpenPack = async () => {
+    const ready = ALTAR_ORE_IDS.every(
+      (id) => player.altarSlots[id as keyof PlayerState['altarSlots']]
+    );
+    if (!ready || isPullingPack) return;
+
+    setIsPullingPack(true);
+    try {
+      const totalW = SKIN_ORDER.reduce((s, id) => s + SKINS[id].dropWeight, 0);
+      let r = Math.random() * totalW;
+      let rolled: SkinId = 'steve';
+      for (const id of SKIN_ORDER) {
+        r -= SKINS[id].dropWeight;
+        if (r <= 0) {
+          rolled = id;
+          break;
+        }
+      }
+      soundEngine.playPackOpen();
+      const existing = player.skins[rolled];
+      const nextStars = existing ? existing.stars + 1 : 1;
+      const isDup = Boolean(existing);
+
+      setPlayer((prev) => ({
+        ...prev,
+        altarSlots: { raw_netherite: false, ender_crystal: false, star_shard: false },
+        skins: {
+          ...prev.skins,
+          [rolled]: {
+            skinId: rolled,
+            stars: nextStars,
+            equipped: prev.equippedSkin === rolled,
+          },
+        },
+      }));
+      setLastPullResult({ skinId: rolled, stars: nextStars, isDuplicate: isDup });
+      showToast(
+        isDup
+          ? `ترقية نجوم! ${SKINS[rolled].name} أصبح ${nextStars}★`
+          : `حصلت على سكن جديد: ${SKINS[rolled].name}!`
+      );
+    } finally {
+      setIsPullingPack(false);
+    }
+  };
+
+  const handleEquipSkin = (skinId: SkinId | null) => {
+    setPlayer((prev) => {
+      const nextSkins = { ...prev.skins };
+      SKIN_ORDER.forEach((id) => {
+        if (nextSkins[id]) {
+          nextSkins[id] = { ...nextSkins[id]!, equipped: id === skinId };
+        }
+      });
+      return { ...prev, skins: nextSkins, equippedSkin: skinId };
+    });
+  };
+
+  // Auto-Miner toggle (Strictly locked unless granted active subscription via payment gateway or Admin)
+  const handleToggleAutoMiner = () => {
+    if (!activeStats.hasAutoMinerSub) {
+      showToast('الاشتراك مقفل: يتطلب الدفع عبر بوابة دفع أو التفعيل من الإدارة', 'error');
+      setActiveTab('cashshop');
+      return;
+    }
+    setPlayer((prev) => ({
+      ...prev,
+      autoMinerActive: !prev.autoMinerActive,
+    }));
+  };
+
+  const shortcutHandlersRef = useRef({ handleSelectZone, handleToggleAutoMiner });
+  shortcutHandlersRef.current = { handleSelectZone, handleToggleAutoMiner };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (activeTab !== 'mine' || authModalOpen) return;
+      if (playerRef.current.banned || (siteConfig.maintenanceMode && !isAdminUser)) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+      if (e.code === 'Digit1') {
+        shortcutHandlersRef.current.handleSelectZone('surface');
+      } else if (e.code === 'Digit2') {
+        shortcutHandlersRef.current.handleSelectZone('cavern');
+      } else if (e.code === 'Digit3') {
+        shortcutHandlersRef.current.handleSelectZone('ender');
+      } else if (e.code === 'KeyQ') {
+        shortcutHandlersRef.current.handleToggleAutoMiner();
+      } else if (e.code === 'KeyR') {
+        setCameraOrbitMode(false);
+        setResetCameraSeq((s) => s + 1);
+      } else if (e.code === 'KeyC') {
+        setCameraOrbitMode((m) => !m);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeTab, authModalOpen, siteConfig.maintenanceMode, isAdminUser]);
+
+  // Player Marketplace Actions
+  const handleCreateListing = async (oreId: OreId, qty: number, price: number) => {
+    const owned = player.inventory[oreId] || 0;
+    if (owned < qty) return;
+
+    if (cloudUser) {
+      await createCloudMarketListing(cloudUser.uid, player.username, oreId, qty, price);
+      setPlayer((prev) => {
+        const nextInv = { ...prev.inventory };
+        const rem = (nextInv[oreId] || 0) - qty;
+        if (rem <= 0) delete nextInv[oreId];
+        else nextInv[oreId] = rem;
+        return { ...prev, inventory: nextInv };
+      });
+      showToast('تم نشر عرضك في متجر اللاعبين');
+      return;
+    }
+
+    const nextListing: MarketListing = {
+      id: `local-${Date.now()}`,
+      seller_id: player.id,
+      seller_name: player.username,
+      ore_id: oreId,
+      quantity: qty,
+      price,
+      created_at: new Date().toISOString(),
+    };
+    const nextListings = [nextListing, ...marketListings];
+    saveLocalMarketListings(nextListings);
+    setMarketListings(nextListings);
+    setPlayer((prev) => {
+      const nextInv = { ...prev.inventory };
+      const rem = (nextInv[oreId] || 0) - qty;
+      if (rem <= 0) delete nextInv[oreId];
+      else nextInv[oreId] = rem;
+      return { ...prev, inventory: nextInv };
+    });
+    showToast('تم عرض المعدن للبيع في المتجر');
+  };
+
+  const handleBuyListing = async (listing: MarketListing) => {
+    if (player.coins < listing.price) {
+      showToast('رصيد العملات غير كافٍ', 'error');
+      return;
+    }
+    setMarketBusyId(listing.id);
+    try {
+      if (cloudUser) {
+        await buyCloudMarketListing(cloudUser.uid, listing);
+        soundEngine.playUpgrade();
+        setPlayer((prev) => ({
+          ...prev,
+          coins: prev.coins - listing.price,
+          inventory: {
+            ...prev.inventory,
+            [listing.ore_id]: (prev.inventory[listing.ore_id] || 0) + listing.quantity,
+          },
+        }));
+        showToast(`تم شراء ${listing.quantity} × ${ORES[listing.ore_id].name}!`);
+      } else {
+        soundEngine.playUpgrade();
+        const nextListings = marketListings.filter((l) => l.id !== listing.id);
+        saveLocalMarketListings(nextListings);
+        setMarketListings(nextListings);
+        setPlayer((prev) => ({
+          ...prev,
+          coins: prev.coins - listing.price,
+          inventory: {
+            ...prev.inventory,
+            [listing.ore_id]: (prev.inventory[listing.ore_id] || 0) + listing.quantity,
+          },
+        }));
+        showToast(`تم شراء ${listing.quantity} × ${ORES[listing.ore_id].name}!`);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'فشلت عملية الشراء', 'error');
+    } finally {
+      setMarketBusyId(null);
+    }
+  };
+
+  const handleCancelListing = async (listing: MarketListing) => {
+    setMarketBusyId(listing.id);
+    try {
+      if (cloudUser) {
+        await cancelCloudMarketListing(listing.id);
+      } else {
+        const nextListings = marketListings.filter((l) => l.id !== listing.id);
+        saveLocalMarketListings(nextListings);
+        setMarketListings(nextListings);
+      }
+      setPlayer((prev) => ({
+        ...prev,
+        inventory: {
+          ...prev.inventory,
+          [listing.ore_id]: (prev.inventory[listing.ore_id] || 0) + listing.quantity,
+        },
+      }));
+      showToast('تم إلغاء العرض واسترجاع المعادن');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر إلغاء العرض', 'error');
+    } finally {
+      setMarketBusyId(null);
+    }
+  };
+
+  const currentZoneDef = ZONES[player.currentZone];
+  const currentOreDef = ORES[currentOreId];
+  const hpPercent = Math.max(0, Math.min(100, (oreHp / currentOreDef.hp) * 100));
+
+  // Banned Account Gate
+  if (player.banned && !isAdminUser) {
+    return (
+      <div className="flex min-h-screen w-screen items-center justify-center bg-[#131314] p-6 text-center text-gray-100">
+        <div className="w-full max-w-md rounded-2xl border border-rose-500/35 bg-[#1b1c1f] p-6 shadow-2xl">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-rose-500/30 bg-rose-500/15 text-rose-400">
+            <Ban className="h-7 w-7" />
+          </div>
+          <h1 className="text-xl font-extrabold text-white">تم حظر هذا الحساب</h1>
+          <p className="mt-2 text-xs sm:text-sm text-gray-300 leading-relaxed">
+            {player.banReason || 'تم تعليق صلاحية الوصول إلى Ender Mines من قبل الإدارة.'}
+          </p>
+          {cloudUser && (
+            <button
+              onClick={async () => {
+                await signOutFirebase();
+                setCloudUser(null);
+                setPlayer(loadLocalState());
+              }}
+              className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-[#131314] px-4 py-2.5 text-xs font-extrabold text-gray-200 hover:bg-white/10 cursor-pointer"
+            >
+              <LogOut className="h-4 w-4" />
+              <span>تسجيل الخروج</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // Global Maintenance Gate (Controlled from Admin Dashboard -> app_config/site)
+  if (siteConfig.maintenanceMode && !isAdminUser) {
+    return (
+      <div className="flex min-h-screen w-screen items-center justify-center bg-[#131314] p-6 text-center text-gray-100">
+        <div className="w-full max-w-md rounded-2xl border border-amber-500/35 bg-[#1b1c1f] p-6 shadow-2xl">
+          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/15 text-amber-400">
+            <Wrench className="h-7 w-7" />
+          </div>
+          <h1 className="text-xl font-extrabold text-white">الموقع متوقف مؤقتاً للصيانة</h1>
+          <p className="mt-2 text-xs sm:text-sm text-gray-300 leading-relaxed">
+            {siteConfig.maintenanceMessage ||
+              'نقوم حالياً بأعمال صيانة وتحديثات في Ender Mines. سنعود للعمل قريباً!'}
+          </p>
+          <div className="mt-5 border-t border-white/10 pt-4 text-[11px] text-gray-400">
+            Ender Mines · مصنوعة من قبل شركة <strong className="text-gray-200">Stark</strong> · Firebase
+          </div>
+          <button
+            onClick={() => {
+              setAuthModalSection('account');
+              setAuthModalOpen(true);
+            }}
+            className="mt-3 text-xs font-bold text-purple-300 hover:text-purple-200 underline cursor-pointer"
+          >
+            دخول حساب الإدارة
+          </button>
+        </div>
+
+        <AuthSetupModal
+          isOpen={authModalOpen}
+          initialSection={authModalSection}
+          player={player}
+          isCloudUser={Boolean(cloudUser)}
+          userEmail={cloudUser?.email ?? null}
+          emailVerified={Boolean(cloudUser?.emailVerified)}
+          onGoogleSignIn={async () => {
+            await signInWithGooglePopup();
+            setAuthModalOpen(false);
+          }}
+          onEmailSignIn={async (email, pw) => {
+            await signInWithEmail(email, pw);
+            setAuthModalOpen(false);
+          }}
+          onEmailSignUp={async (email, pw, name) => {
+            await signUpWithEmail(email, pw, name);
+            setAuthModalOpen(false);
+          }}
+          onSignOut={async () => {
+            await signOutFirebase();
+            setCloudUser(null);
+            setPlayer(loadLocalState());
+            setAuthModalOpen(false);
+          }}
+          onUpdateUsername={(name) => setPlayer((prev) => ({ ...prev, username: name }))}
+          onToggleMute={() => setPlayer((prev) => ({ ...prev, soundMuted: !prev.soundMuted }))}
+          onChangeVolume={(vol) =>
+            setPlayer((prev) => ({ ...prev, soundVolume: vol, soundMuted: vol <= 0.01 }))
+          }
+          onOpenCashShop={() => {}}
+          onClose={() => setAuthModalOpen(false)}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#131314] text-gray-100">
+      {isAdminUser && siteConfig.maintenanceMode && (
+        <div className="flex items-center justify-center gap-2 border-b border-amber-500/30 bg-amber-500/15 px-3 py-1.5 text-xs font-bold text-amber-200">
+          <ShieldAlert className="h-4 w-4 text-amber-400 shrink-0" />
+          <span>وضع الصيانة مفعّل حالياً للاعبين — تتصفح الموقع بصلاحية الإدارة</span>
+        </div>
+      )}
+
+      <TopBar
+        activeTab={activeTab}
+        onChangeTab={setActiveTab}
+        coins={player.coins}
+        points={player.points}
+        currentZone={player.currentZone}
+        username={player.username}
+        isCloudUser={Boolean(cloudUser)}
+        muted={player.soundMuted}
+        onToggleMute={() =>
+          setPlayer((prev) => ({ ...prev, soundMuted: !prev.soundMuted }))
+        }
+        onOpenAccount={() => {
+          setAuthModalSection('account');
+          setAuthModalOpen(true);
+        }}
+        onOpenSettings={() => {
+          setAuthModalSection('settings');
+          setAuthModalOpen(true);
+        }}
+      />
+
+      {/* Main 3D Viewport */}
+      <main className="relative flex-1 overflow-hidden">
+        <MiningCanvas
+          zoneId={player.currentZone}
+          oreId={currentOreId}
+          oreHp={oreHp}
+          oreMaxHp={currentOreDef.hp}
+          blocksBroken={player.blocksBroken}
+          externalStrikeSeq={externalStrikeSeq}
+          externalHoldActive={holdMining}
+          cameraOrbitMode={cameraOrbitMode}
+          resetCameraSeq={resetCameraSeq}
+          pickaxeLevel={player.pickaxeLevel}
+          equippedSkin={player.equippedSkin}
+          swingIntervalMs={activeStats.swingIntervalMs}
+          isModalOpen={activeTab !== 'mine' || authModalOpen}
+          floatingHits={floatingHits}
+          onSwingStrike={handleSwingStrike}
+        />
+
+        {/* Toast Notification */}
+        {toast && (
+          <div className="pointer-events-none fixed top-20 left-1/2 z-50 -translate-x-1/2">
+            <div
+              className={`rounded-xl border px-4 py-2 text-xs sm:text-sm font-bold shadow-xl whitespace-nowrap ${
+                toast.tone === 'error'
+                  ? 'border-rose-500/40 bg-[#1b1c1f] text-rose-300'
+                  : 'border-emerald-500/40 bg-[#1b1c1f] text-emerald-300'
+              }`}
+            >
+              {toast.text}
+            </div>
+          </div>
+        )}
+
+        {/* Active Mining HUD */}
+        {activeTab === 'mine' && (
+          <>
+            {/* Top-Center Compact Ore Health & Mobile Balances */}
+            <div className="pointer-events-none absolute top-2.5 sm:top-4 left-1/2 z-20 w-[min(420px,94vw)] -translate-x-1/2">
+              <div className="rounded-xl border border-white/10 bg-[#131314]/90 px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-lg">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 font-bold text-white">
+                    <span
+                      className="h-3 w-3 rounded-sm shrink-0"
+                      style={{ backgroundColor: currentOreDef.veinColor }}
+                    />
+                    <span>{currentOreDef.name}</span>
+                  </div>
+                  <div className="font-mono-num text-[11px] text-gray-300">
+                    {formatNum(oreHp)} / {formatNum(currentOreDef.hp)} HP
+                  </div>
+                </div>
+                <div className="mt-1.5 sm:mt-2 h-2 w-full overflow-hidden rounded-full bg-white/10">
+                  <div
+                    className="h-full transition-[width] duration-100"
+                    style={{
+                      width: `${hpPercent}%`,
+                      backgroundColor: currentOreDef.veinColor,
+                    }}
+                  />
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-gray-400">
+                  <span>
+                    {currentZoneDef.name} ·{' '}
+                    <span style={{ color: activeStats.levelInfo.rank.color }} className="font-bold">
+                      م.{activeStats.levelInfo.level} {activeStats.levelInfo.rank.name}
+                    </span>
+                  </span>
+                  <span className="hidden sm:inline">
+                    {cameraOrbitMode ? 'وضع تدوير الكاميرا 3D' : 'اضغط أو استمر للتكسير'}
+                  </span>
+                  <span className="flex sm:hidden items-center gap-2 font-mono-num font-bold">
+                    <span className="inline-flex items-center gap-1 text-amber-300">
+                      <Coins className="h-3 w-3" />
+                      {formatNum(player.coins)}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-purple-300">
+                      <Trophy className="h-3 w-3" />
+                      {formatNum(player.points)}
+                    </span>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Collapsible Bottom Control Dock (Mobile Thumb-Zone & Desktop Controls) */}
+            <div
+              className={`absolute bottom-2 sm:bottom-4 left-1/2 z-20 w-[min(960px,96vw)] -translate-x-1/2 transition-transform duration-200 ${
+                dockCollapsed ? 'translate-y-[calc(100%-38px)]' : 'translate-y-0'
+              }`}
+            >
+              <div className="flex items-end justify-center gap-1.5">
+                <button
+                  onClick={() => setCameraOrbitMode((m) => !m)}
+                  className={`flex min-h-[34px] items-center gap-1.5 rounded-t-xl border border-b-0 px-3 py-1 text-[11px] font-bold cursor-pointer transition-colors ${
+                    cameraOrbitMode
+                      ? 'border-purple-400/50 bg-purple-500/25 text-purple-200'
+                      : 'border-white/10 bg-[#1b1c1f]/95 text-gray-300 hover:text-white'
+                  }`}
+                >
+                  <Camera className="h-3.5 w-3.5" />
+                  <span>{cameraOrbitMode ? 'وضع الكاميرا: شغّال' : 'تدوير 3D'}</span>
+                </button>
+
+                <button
+                  onClick={() => setDockCollapsed((c) => !c)}
+                  className="flex min-h-[34px] items-center gap-1.5 rounded-t-xl border border-b-0 border-white/10 bg-[#1b1c1f]/95 px-4 py-1 text-[11px] font-bold text-gray-300 hover:text-white cursor-pointer"
+                >
+                  {dockCollapsed ? (
+                    <>
+                      <ChevronUp className="h-3.5 w-3.5" />
+                      <span>إظهار التحكم</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronDown className="h-3.5 w-3.5" />
+                      <span>إخفاء</span>
+                    </>
+                  )}
+                </button>
+
+                <button
+                  onClick={() => {
+                    setCameraOrbitMode(false);
+                    setResetCameraSeq((s) => s + 1);
+                  }}
+                  title="إعادة ضبط الكاميرا (R)"
+                  aria-label="إعادة ضبط الكاميرا"
+                  className="flex min-h-[34px] items-center gap-1 rounded-t-xl border border-b-0 border-white/10 bg-[#1b1c1f]/95 px-3 py-1 text-[11px] font-bold text-gray-300 hover:text-white cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">إعادة الكاميرا</span>
+                </button>
+              </div>
+
+              <div className="rounded-2xl border border-white/10 bg-[#1b1c1f]/95 p-2.5 sm:p-4 shadow-2xl">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 sm:gap-3">
+                  {/* Single-Row Scrollable Zone Selector */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 md:pb-0">
+                    {ZONE_ORDER.map((zId, idx) => {
+                      const z = ZONES[zId];
+                      const unlocked = player.unlockedZones.includes(zId);
+                      const active = player.currentZone === zId;
+                      return (
+                        <button
+                          key={zId}
+                          onClick={() => handleSelectZone(zId)}
+                          className={`flex min-h-[42px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                            active
+                              ? 'border-white/30 bg-white/12 text-white'
+                              : unlocked
+                                ? 'border-white/10 bg-[#131314] text-gray-300 hover:text-white'
+                                : 'border-white/5 bg-[#131314]/80 text-gray-400 hover:border-white/20'
+                          }`}
+                          style={active ? { borderColor: z.accentHex } : undefined}
+                        >
+                          <span className="hidden lg:inline font-mono-num text-[10px] text-gray-500">
+                            [{idx + 1}]
+                          </span>
+                          {!unlocked && <Lock className="h-3.5 w-3.5 text-amber-400" />}
+                          <span>{z.name}</span>
+                          {!unlocked && (
+                            <span className="font-mono-num text-[11px] text-amber-300">
+                              ({formatNum(z.unlockCost)})
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Primary Thumb Strike CTA + Auto-Miner + Loadout */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between md:justify-end gap-2">
+                    <div className="hidden sm:flex items-center gap-2 text-xs text-gray-300">
+                      <span className="flex items-center gap-1">
+                        <Pickaxe
+                          className="h-3.5 w-3.5"
+                          style={{ color: activeStats.pickaxe.headColor }}
+                        />
+                        <span className="font-mono-num font-bold text-white">
+                          {activeStats.pickaxe.multiplier}x
+                        </span>
+                      </span>
+                      <span className="text-white/20">·</span>
+                      {activeStats.skinDef ? (
+                        <span className="flex items-center gap-1 text-purple-300 font-bold">
+                          <Sparkles className="h-3.5 w-3.5" />
+                          <span>{activeStats.skinDef.name}</span>
+                          <span className="font-mono-num text-amber-400 inline-flex items-center">
+                            {activeStats.skinStars}
+                            <Star className="h-3 w-3 fill-amber-400 mr-0.5" />
+                          </span>
+                        </span>
+                      ) : (
+                        <span
+                          className="flex items-center gap-1 font-bold"
+                          style={{ color: activeStats.levelInfo.rank.color }}
+                        >
+                          <Award className="h-3.5 w-3.5" />
+                          <span>{activeStats.levelInfo.rank.name}</span>
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        onClick={handleToggleAutoMiner}
+                        className={`flex min-h-[48px] sm:min-h-[42px] items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          activeStats.hasAutoMinerSub && player.autoMinerActive
+                            ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-300'
+                            : 'border-white/15 bg-[#131314] text-gray-200 hover:border-white/30'
+                        }`}
+                      >
+                        <Bot className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+                        <span>
+                          {activeStats.hasAutoMinerSub
+                            ? player.autoMinerActive
+                              ? 'تلقائي: شغّال'
+                              : 'تلقائي: متوقف'
+                            : 'تلقائي (٥٠٠ د.ع)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          if (cameraOrbitMode) setCameraOrbitMode(false);
+                          setHoldMining(true);
+                          setExternalStrikeSeq((s) => s + 1);
+                          handleSwingStrike(window.innerWidth / 2, window.innerHeight * 0.42);
+                        }}
+                        onPointerUp={() => setHoldMining(false)}
+                        onPointerCancel={() => setHoldMining(false)}
+                        onPointerLeave={() => setHoldMining(false)}
+                        onKeyDown={(e) => {
+                          if (e.code === 'Space' || e.code === 'Enter') {
+                            e.preventDefault();
+                            setHoldMining(true);
+                          }
+                        }}
+                        onKeyUp={() => setHoldMining(false)}
+                        className={`flex min-h-[48px] sm:min-h-[42px] flex-1 sm:flex-initial items-center justify-center gap-2 rounded-xl px-5 py-2 text-sm sm:text-xs font-extrabold text-black transition-transform touch-none select-none whitespace-nowrap shrink-0 cursor-pointer ${
+                          holdMining ? 'scale-[0.97]' : 'active:scale-[0.97]'
+                        }`}
+                        style={{ backgroundColor: currentZoneDef.accentHex }}
+                      >
+                        <Pickaxe className="h-4 w-4" />
+                        <span>{holdMining ? 'جاري التكسير...' : 'اضغط أو استمر للتكسير'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Controls Guide Line */}
+                <div className="mt-2 hidden sm:flex items-center justify-between border-t border-white/5 pt-2 text-[11px] text-gray-400">
+                  <span>
+                    الكمبيوتر: كليك يسار أو <strong className="text-gray-200">Space / F</strong> للتكسير المطوّل · كليك يمين لتدوير الكاميرا
+                  </span>
+                  <span>
+                    اختصارات: <strong className="text-gray-200">1-3</strong> المناطق · <strong className="text-gray-200">Q</strong> تلقائي · <strong className="text-gray-200">R</strong> الكاميرا
+                  </span>
+                </div>
+                <div className="mt-1.5 flex sm:hidden items-center justify-center text-[10px] text-gray-400">
+                  <span>المس في أي مكان أو استمر بالضغط للتكسير · إصبعان لتدوير الكاميرا والتقريب</span>
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* Overlay Panels */}
+        {activeTab !== 'mine' && (
+          <div className="absolute inset-0 z-30 overflow-y-auto bg-black/55 p-3 sm:p-6">
+            {activeTab === 'upgrades' && (
+              <UpgradesPanel
+                player={player}
+                onUpgradePickaxe={handleUpgradePickaxe}
+                onUpgradeSkill={handleUpgradeSkill}
+                onQuickSellOre={handleQuickSellOre}
+                onQuickSellAll={handleQuickSellAll}
+                onClose={() => setActiveTab('mine')}
+              />
+            )}
+
+            {activeTab === 'altar' && (
+              <AltarSkinsPanel
+                player={player}
+                lastPullResult={lastPullResult}
+                isPulling={isPullingPack}
+                onPlaceAltarOre={handlePlaceAltarOre}
+                onOpenPack={handleOpenPack}
+                onEquipSkin={handleEquipSkin}
+                onClose={() => setActiveTab('mine')}
+              />
+            )}
+
+            {activeTab === 'market' && (
+              <MarketplacePanel
+                player={player}
+                listings={marketListings}
+                loading={false}
+                busyId={marketBusyId}
+                isCloudUser={Boolean(cloudUser)}
+                onRefresh={() => {}}
+                onCreateListing={handleCreateListing}
+                onBuyListing={handleBuyListing}
+                onCancelListing={handleCancelListing}
+                onOpenAuth={() => {
+                  setAuthModalSection('account');
+                  setAuthModalOpen(true);
+                }}
+                onClose={() => setActiveTab('mine')}
+              />
+            )}
+
+            {activeTab === 'cashshop' && (
+              <CashShopPanel
+                player={player}
+                onToggleAutoMiner={handleToggleAutoMiner}
+                onClose={() => setActiveTab('mine')}
+              />
+            )}
+
+            {activeTab === 'leaderboard' && (
+              <LeaderboardPanel
+                entries={leaderboard}
+                player={player}
+                isCloudUser={Boolean(cloudUser)}
+                onOpenAuth={() => {
+                  setAuthModalSection('account');
+                  setAuthModalOpen(true);
+                }}
+                onClose={() => setActiveTab('mine')}
+              />
+            )}
+          </div>
+        )}
+      </main>
+
+      <AuthSetupModal
+        isOpen={authModalOpen}
+        initialSection={authModalSection}
+        player={player}
+        isCloudUser={Boolean(cloudUser)}
+        userEmail={cloudUser?.email ?? null}
+        emailVerified={Boolean(cloudUser?.emailVerified)}
+        onGoogleSignIn={async () => {
+          await signInWithGooglePopup();
+          showToast('تم تسجيل الدخول بحساب Google بنجاح!');
+        }}
+        onEmailSignIn={async (email, pw) => {
+          await signInWithEmail(email, pw);
+          showToast('تم تسجيل الدخول بنجاح!');
+        }}
+        onEmailSignUp={async (email, pw, name) => {
+          await signUpWithEmail(email, pw, name);
+          showToast('تم إنشاء حسابك وحفظه في Firebase!');
+        }}
+        onSignOut={async () => {
+          await signOutFirebase();
+          setCloudUser(null);
+          setPlayer(loadLocalState());
+          setAuthModalOpen(false);
+          showToast('تم تسجيل الخروج');
+        }}
+        onUpdateUsername={(name) => {
+          setPlayer((prev) => ({ ...prev, username: name }));
+          showToast('تم تحديث اسم اللاعب');
+        }}
+        onToggleMute={() =>
+          setPlayer((prev) => ({ ...prev, soundMuted: !prev.soundMuted }))
+        }
+        onChangeVolume={(vol) =>
+          setPlayer((prev) => ({ ...prev, soundVolume: vol, soundMuted: vol <= 0.01 }))
+        }
+        onOpenCashShop={() => setActiveTab('cashshop')}
+        onClose={() => setAuthModalOpen(false)}
+      />
+    </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <EnderMinesApp />
+    </ErrorBoundary>
+  );
+}
